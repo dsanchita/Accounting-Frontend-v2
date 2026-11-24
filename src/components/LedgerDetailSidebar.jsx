@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   X, Copy, Filter, ChevronDown, ChevronUp, User, Building,
   ArrowDownLeft, ArrowUpRight, FileText, Hash,
-  Calendar, Tag, Wallet, CheckCircle2, AlertCircle, Pencil,
+  Calendar, Tag, Wallet, CheckCircle2, AlertCircle, Pencil, Search, RotateCcw,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "react-toastify";
@@ -288,7 +288,71 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
   const [loading, setLoading]             = useState(false);
   const [journalSearch, setJournalSearch] = useState("");
   const [openJournalPopup, setOpenJournalPopup] = useState(false);
-  const dateRange = advancedFilters?.dateRange;
+
+  /* ── In-modal Filter States (matching Journal Page) ── */
+  const [showFilters, setShowFilters] = useState(false);
+  const [modalFilters, setModalFilters] = useState({
+    search: "",
+    dateFrom: "",
+    dateTo: "",
+    entryType: "ALL", // ALL | DEBIT | CREDIT
+    voucherType: "",
+    reconciliationStatus: "ALL", // ALL | RECONCILED | UNRECONCILED
+  });
+
+  const handleFilterChange = (filterName, value) => {
+    setModalFilters((prev) => ({ ...prev, [filterName]: value }));
+  };
+
+  const clearModalFilters = () => {
+    setModalFilters({
+      search: "",
+      dateFrom: "",
+      dateTo: "",
+      entryType: "ALL",
+      voucherType: "",
+      reconciliationStatus: "ALL",
+    });
+  };
+
+  const handlePresetDate = (preset) => {
+    const now = new Date();
+    if (preset === "all") {
+      setModalFilters((prev) => ({ ...prev, dateFrom: "", dateTo: "" }));
+    } else if (preset === "this-month") {
+      const first = new Date(now.getFullYear(), now.getMonth(), 1);
+      const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      setModalFilters((prev) => ({
+        ...prev,
+        dateFrom: first.toISOString().slice(0, 10),
+        dateTo: last.toISOString().slice(0, 10),
+      }));
+    } else if (preset === "last-month") {
+      const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const last = new Date(now.getFullYear(), now.getMonth(), 0);
+      setModalFilters((prev) => ({
+        ...prev,
+        dateFrom: first.toISOString().slice(0, 10),
+        dateTo: last.toISOString().slice(0, 10),
+      }));
+    } else if (preset === "this-fy") {
+      const isPastMarch = now.getMonth() >= 3;
+      const startYear = isPastMarch ? now.getFullYear() : now.getFullYear() - 1;
+      const endYear = startYear + 1;
+      setModalFilters((prev) => ({
+        ...prev,
+        dateFrom: `${startYear}-04-01`,
+        dateTo: `${endYear}-03-31`,
+      }));
+    }
+  };
+
+  const effectiveDateRange = useMemo(() => {
+    if (modalFilters.dateFrom && modalFilters.dateTo) {
+      return { from: modalFilters.dateFrom, to: modalFilters.dateTo };
+    }
+    return advancedFilters?.dateRange || null;
+  }, [modalFilters.dateFrom, modalFilters.dateTo, advancedFilters?.dateRange]);
 
   /* ── guard: don't render if no account ──────────────── */
   /* (also prevents the _id null crash)                   */
@@ -302,7 +366,7 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
       setLoading(true);
       setLedgerData(null);
       try {
-        const res = await getLedgerApi(accountId, user?.company?._id, ctrl.signal, dateRange);
+        const res = await getLedgerApi(accountId, user?.company?._id, ctrl.signal, effectiveDateRange);
         setLedgerData(res.data);
       } catch (err) {
         if (err?.name !== "CanceledError" && err?.name !== "AbortError")
@@ -314,10 +378,10 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
 
     loadLedger();
     return () => ctrl.abort();
-  }, [accountId, dateRange, user?.company?._id, account?.name]);
+  }, [accountId, effectiveDateRange, user?.company?._id, account?.name]);
 
   /* ── filter helpers ────────────────────────────────── */
-  const hasActiveFilters = useMemo(() => {
+  const hasParentFilters = useMemo(() => {
     if (!advancedFilters) return false;
     return Object.values(advancedFilters).some((f) => {
       if (Array.isArray(f)) return f.length > 0;
@@ -327,9 +391,32 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
     });
   }, [advancedFilters]);
 
+  const hasModalFilters = useMemo(() => {
+    return (
+      modalFilters.search.trim() !== "" ||
+      modalFilters.dateFrom !== "" ||
+      modalFilters.dateTo !== "" ||
+      modalFilters.entryType !== "ALL" ||
+      modalFilters.voucherType !== "" ||
+      modalFilters.reconciliationStatus !== "ALL"
+    );
+  }, [modalFilters]);
+
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (modalFilters.search.trim()) count++;
+    if (modalFilters.dateFrom || modalFilters.dateTo) count++;
+    if (modalFilters.entryType !== "ALL") count++;
+    if (modalFilters.voucherType) count++;
+    if (modalFilters.reconciliationStatus !== "ALL") count++;
+    return count;
+  }, [modalFilters]);
+
+  const hasActiveFilters = hasParentFilters || hasModalFilters;
+
   const matchesAdvancedFilters = useCallback(
     (tx) => {
-      if (!hasActiveFilters || !advancedFilters) return true;
+      if (!hasParentFilters || !advancedFilters) return true;
       const af = advancedFilters;
       if (af.dateRange?.from || af.dateRange?.to) {
         const d = new Date(tx.date);
@@ -357,14 +444,90 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
         !tx.partyName.toLowerCase().includes(af.partyName.toLowerCase())) return false;
       return true;
     },
-    [advancedFilters, hasActiveFilters]
+    [advancedFilters, hasParentFilters]
   );
+
+  const matchesModalFilters = useCallback(
+    (tx) => {
+      if (modalFilters.search.trim()) {
+        const q = modalFilters.search.trim().toLowerCase();
+        const refMatch = tx.referenceNumber?.toLowerCase().includes(q);
+        const partyMatch = tx.partyName?.toLowerCase().includes(q);
+        const narrationMatch = tx.narration?.toLowerCase().includes(q);
+        const docMatch = tx.externalDocNo?.toLowerCase().includes(q);
+        const counterMatch = (tx.counters || []).some((c) =>
+          c.account?.toLowerCase().includes(q)
+        );
+        if (!refMatch && !partyMatch && !narrationMatch && !docMatch && !counterMatch) {
+          return false;
+        }
+      }
+
+      if (modalFilters.dateFrom) {
+        const d = new Date(tx.date);
+        const fromDate = new Date(modalFilters.dateFrom);
+        fromDate.setHours(0, 0, 0, 0);
+        if (d < fromDate) return false;
+      }
+
+      if (modalFilters.dateTo) {
+        const d = new Date(tx.date);
+        const toDate = new Date(modalFilters.dateTo);
+        toDate.setHours(23, 59, 59, 999);
+        if (d > toDate) return false;
+      }
+
+      if (modalFilters.voucherType) {
+        const v = modalFilters.voucherType.toLowerCase();
+        const sType = (tx.sourceType || "").toLowerCase();
+        const refNum = (tx.referenceNumber || "").toLowerCase();
+        if (!sType.includes(v) && !refNum.includes(v)) {
+          return false;
+        }
+      }
+
+      if (modalFilters.reconciliationStatus === "RECONCILED") {
+        const unreconciled = Number(tx.unreconciledAmount || 0);
+        if (!tx.isReconciled || unreconciled > 0) return false;
+      } else if (modalFilters.reconciliationStatus === "UNRECONCILED") {
+        const unreconciled = Number(tx.unreconciledAmount || 0);
+        if (tx.isReconciled && unreconciled === 0) return false;
+      }
+
+      return true;
+    },
+    [modalFilters]
+  );
+
+  const matchesAllFilters = useCallback(
+    (tx) => {
+      if (hasParentFilters && !matchesAdvancedFilters(tx)) return false;
+      if (hasModalFilters && !matchesModalFilters(tx)) return false;
+      return true;
+    },
+    [hasParentFilters, matchesAdvancedFilters, hasModalFilters, matchesModalFilters]
+  );
+
+  /* ── dynamic voucher types from loaded entries ──────── */
+  const availableVoucherTypes = useMemo(() => {
+    const set = new Set(["JOURNAL", "PAYMENT", "RECEIPT", "CONTRA", "SALES", "PURCHASE"]);
+    (ledgerData?.entries || []).forEach((e) => {
+      if (e.sourceType) set.add(e.sourceType);
+    });
+    return Array.from(set);
+  }, [ledgerData?.entries]);
 
   /* ── derived entries ───────────────────────────────── */
   const allDebit  = useMemo(() => ledgerData?.entries?.filter((e) => e.debit  > 0) ?? [], [ledgerData]);
   const allCredit = useMemo(() => ledgerData?.entries?.filter((e) => e.credit > 0) ?? [], [ledgerData]);
-  const displayDebit  = hasActiveFilters ? allDebit.filter(matchesAdvancedFilters)  : allDebit;
-  const displayCredit = hasActiveFilters ? allCredit.filter(matchesAdvancedFilters) : allCredit;
+  const displayDebit  = useMemo(() => {
+    if (modalFilters.entryType === "CREDIT") return [];
+    return hasActiveFilters ? allDebit.filter(matchesAllFilters) : allDebit;
+  }, [allDebit, modalFilters.entryType, hasActiveFilters, matchesAllFilters]);
+  const displayCredit = useMemo(() => {
+    if (modalFilters.entryType === "DEBIT") return [];
+    return hasActiveFilters ? allCredit.filter(matchesAllFilters) : allCredit;
+  }, [allCredit, modalFilters.entryType, hasActiveFilters, matchesAllFilters]);
 
   const handleOpenJournal = useCallback((ref) => {
     setJournalSearch(ref);
@@ -458,10 +621,34 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {/* Filters toggle button like Journal Page */}
+                <button
+                  type="button"
+                  onClick={() => setShowFilters((prev) => !prev)}
+                  className={`flex items-center gap-1.5 px-3 py-2 text-[11px] font-bold rounded-xl border transition-all ${
+                    showFilters || hasModalFilters
+                      ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 shadow-2xs"
+                  }`}
+                  title={showFilters ? "Hide Filters" : "Show Filters"}
+                >
+                  <Filter size={12} className={hasModalFilters ? "text-amber-400" : ""} />
+                  <span>Filters</span>
+                  {activeFilterCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-blue-500 text-white">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                  <ChevronDown
+                    size={12}
+                    className={`transition-transform duration-200 ${showFilters ? "rotate-180" : ""}`}
+                  />
+                </button>
+
                 {onEditRequested && (
                   <button
                     onClick={() => onEditRequested(account)}
-                    className="flex items-center gap-1.5 px-3 py-2 text-[11px] font-bold text-blue-700 bg-white border border-blue-200 rounded-xl hover:bg-blue-50 transition-all"
+                    className="flex items-center gap-1.5 px-3 py-2 text-[11px] font-bold text-blue-700 bg-white border border-blue-200 rounded-xl hover:bg-blue-50 transition-all shadow-2xs"
                   >
                     <Pencil size={12} /> Edit Ledger
                   </button>
@@ -534,6 +721,174 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
             </div>
           )}
 
+          {/* ── Filters Section (matching Journal page) ── */}
+          <AnimatePresence>
+            {showFilters && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="overflow-hidden border-b border-slate-200 bg-slate-50/90 shrink-0"
+              >
+                <div className="px-7 py-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Filter size={13} className="text-blue-600" />
+                      <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                        Filter Ledger Entries
+                      </h4>
+                      {activeFilterCount > 0 && (
+                        <span className="text-[10px] font-bold text-amber-700 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
+                          {activeFilterCount} active
+                        </span>
+                      )}
+                    </div>
+                    {hasModalFilters && (
+                      <button
+                        type="button"
+                        onClick={clearModalFilters}
+                        className="text-[11px] font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1"
+                      >
+                        <X size={12} /> Reset all
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
+                    {/* Search Particulars */}
+                    <div className="sm:col-span-2 md:col-span-1">
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                        Search Particulars
+                      </label>
+                      <div className="relative">
+                        <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          placeholder="Search ref, narration, party..."
+                          value={modalFilters.search}
+                          onChange={(e) => handleFilterChange("search", e.target.value)}
+                          className="w-full pl-7 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all placeholder:text-slate-400"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Date From */}
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                        Date From
+                      </label>
+                      <input
+                        type="date"
+                        value={modalFilters.dateFrom}
+                        onChange={(e) => handleFilterChange("dateFrom", e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
+                      />
+                    </div>
+
+                    {/* Date To */}
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                        Date To
+                      </label>
+                      <input
+                        type="date"
+                        value={modalFilters.dateTo}
+                        onChange={(e) => handleFilterChange("dateTo", e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
+                      />
+                    </div>
+
+                    {/* Entry Type */}
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                        Entry Type
+                      </label>
+                      <select
+                        value={modalFilters.entryType}
+                        onChange={(e) => handleFilterChange("entryType", e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
+                      >
+                        <option value="ALL">All Entries (Dr & Cr)</option>
+                        <option value="DEBIT">Debit Entries Only (Dr)</option>
+                        <option value="CREDIT">Credit Entries Only (Cr)</option>
+                      </select>
+                    </div>
+
+                    {/* Voucher Type */}
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                        Voucher Type
+                      </label>
+                      <select
+                        value={modalFilters.voucherType}
+                        onChange={(e) => handleFilterChange("voucherType", e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all cursor-pointer"
+                      >
+                        <option value="">All Types</option>
+                        {availableVoucherTypes.map((type) => (
+                          <option key={type} value={type}>
+                            {type}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Preset Quick Date Buttons & Bank Reconciliation Filter */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mr-1">
+                        Quick Date:
+                      </span>
+                      {[
+                        { id: "all", label: "All Time" },
+                        { id: "this-month", label: "This Month" },
+                        { id: "last-month", label: "Last Month" },
+                        { id: "this-fy", label: "This FY" },
+                      ].map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handlePresetDate(preset.id)}
+                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-800 transition-all shadow-2xs"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {showReconciliation && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mr-1">
+                          Reconciliation:
+                        </span>
+                        {[
+                          { id: "ALL", label: "All" },
+                          { id: "RECONCILED", label: "Reconciled" },
+                          { id: "UNRECONCILED", label: "Unreconciled" },
+                        ].map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => handleFilterChange("reconciliationStatus", s.id)}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
+                              modalFilters.reconciliationStatus === s.id
+                                ? "bg-emerald-600 text-white border-emerald-600"
+                                : "bg-white border-slate-200 text-slate-600 hover:bg-slate-100"
+                            }`}
+                          >
+                            {s.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* ── Scrollable body ────────────────────── */}
           <div className="flex-1 overflow-y-auto bg-slate-50/40 px-7 py-5 space-y-4">
 
@@ -548,9 +903,20 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
                       <Filter size={13} className="text-amber-600" />
                       <span className="text-xs font-bold text-amber-800">Showing filtered transactions only</span>
                     </div>
-                    <span className="text-[10px] font-black text-amber-700 bg-amber-100 px-2.5 py-1 rounded-full">
-                      {displayDebit.length + displayCredit.length} of {allDebit.length + allCredit.length} entries
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-black text-amber-700 bg-amber-100 px-2.5 py-1 rounded-full">
+                        {displayDebit.length + displayCredit.length} of {allDebit.length + allCredit.length} entries
+                      </span>
+                      {hasModalFilters && (
+                        <button
+                          type="button"
+                          onClick={clearModalFilters}
+                          className="text-[10px] font-bold text-amber-700 hover:text-amber-900 underline underline-offset-2 ml-1"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -654,7 +1020,7 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
                       entries={displayDebit}
                       type="debit"
                       onOpenJournal={handleOpenJournal}
-                      matchFn={matchesAdvancedFilters}
+                      matchFn={matchesAllFilters}
                       hasFilter={hasActiveFilters}
                       showReconciliation={showReconciliation}
                     />
@@ -673,7 +1039,7 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
                       entries={displayCredit}
                       type="credit"
                       onOpenJournal={handleOpenJournal}
-                      matchFn={matchesAdvancedFilters}
+                      matchFn={matchesAllFilters}
                       hasFilter={hasActiveFilters}
                       showReconciliation={showReconciliation}
                     />
@@ -684,12 +1050,21 @@ export default function LedgerDetailModal({ account, onClose, onUpdate, advanced
                 {hasActiveFilters && displayDebit.length === 0 && displayCredit.length === 0 && (
                   <div className="flex flex-col items-center justify-center py-14 gap-3 bg-amber-50/60 rounded-2xl border border-amber-200">
                     <div className="p-3 rounded-2xl bg-amber-100">
-                      <Filter size={22} className="text-amber-400" />
+                      <Filter size={22} className="text-amber-500" />
                     </div>
                     <p className="text-sm font-bold text-amber-800">No matching transactions</p>
                     <p className="text-xs text-amber-600 text-center max-w-xs">
                       No entries match your current filter criteria for this account
                     </p>
+                    {hasModalFilters && (
+                      <button
+                        type="button"
+                        onClick={clearModalFilters}
+                        className="mt-1 px-3.5 py-1.5 text-xs font-bold bg-white border border-amber-300 text-amber-800 rounded-xl hover:bg-amber-100 transition-all flex items-center gap-1.5 shadow-2xs"
+                      >
+                        <RotateCcw size={12} /> Reset all filters
+                      </button>
+                    )}
                   </div>
                 )}
 
