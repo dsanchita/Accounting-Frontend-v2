@@ -86,6 +86,7 @@ export default function ExecutiveEmployeeDuesPage() {
   const [paymentModal, setPaymentModal] = useState({
     isOpen: false,
     items: [],
+    customAmounts: {}, // payableId -> amount in rupees (string)
     bankAccountId: "",
     paymentReference: "",
     paymentDate: new Date().toISOString().slice(0, 10),
@@ -298,17 +299,17 @@ export default function ExecutiveEmployeeDuesPage() {
   // Open Payment Confirmation Dialog for single item
   const handleOpenPayModal = (item, emp) => {
     const defaultRef = `${item.sourceType === "CLAIM" ? "CLAIM" : "SALARY"}-${new Date().toISOString().slice(0, 10)}`;
+    const enrichedItem = {
+      ...item,
+      employeeName: emp.employeeName,
+      employeeCode: emp.employeeCode,
+      employeeDepartment: emp.employeeDepartment,
+      employeeId: emp.employeeId,
+    };
     setPaymentModal({
       isOpen: true,
-      items: [
-        {
-          ...item,
-          employeeName: emp.employeeName,
-          employeeCode: emp.employeeCode,
-          employeeDepartment: emp.employeeDepartment,
-          employeeId: emp.employeeId,
-        },
-      ],
+      items: [enrichedItem],
+      customAmounts: { [item.payableId]: ((item.pendingAmountMinorUnits || 0) / 100).toFixed(2) },
       bankAccountId: defaultBankId,
       paymentReference: defaultRef,
       paymentDate: new Date().toISOString().slice(0, 10),
@@ -335,9 +336,15 @@ export default function ExecutiveEmployeeDuesPage() {
     const typeLabel = hasPayroll && hasClaim ? "DUES" : hasClaim ? "CLAIM" : "SALARY";
     const defaultRef = `BULK-${typeLabel}-${new Date().toISOString().slice(0, 10)}`;
 
+    const customAmounts = {};
+    items.forEach((it) => {
+      customAmounts[it.payableId] = ((it.pendingAmountMinorUnits || 0) / 100).toFixed(2);
+    });
+
     setPaymentModal({
       isOpen: true,
       items,
+      customAmounts,
       bankAccountId: defaultBankId,
       paymentReference: defaultRef,
       paymentDate: new Date().toISOString().slice(0, 10),
@@ -357,6 +364,15 @@ export default function ExecutiveEmployeeDuesPage() {
       return;
     }
 
+    // Validate custom amounts
+    for (const item of itemsToPay) {
+      const customVal = parseFloat(paymentModal.customAmounts[item.payableId]);
+      if (isNaN(customVal) || customVal <= 0) {
+        setPaymentModal((prev) => ({ ...prev, error: `Payment amount must be greater than ₹0 for ${item.employeeName}` }));
+        return;
+      }
+    }
+
     setPaymentModal((prev) => ({ ...prev, loading: true, error: null }));
 
     try {
@@ -366,6 +382,11 @@ export default function ExecutiveEmployeeDuesPage() {
 
       const payrollItems = itemsToPay.filter((x) => x.sourceType !== "CLAIM");
       const claimItems = itemsToPay.filter((x) => x.sourceType === "CLAIM");
+
+      const getCustomAmount = (item) => {
+        const val = parseFloat(paymentModal.customAmounts[item.payableId]);
+        return !isNaN(val) ? Math.round(val * 100) : item.pendingAmountMinorUnits;
+      };
 
       const promises = [];
 
@@ -378,7 +399,7 @@ export default function ExecutiveEmployeeDuesPage() {
           bankReference: claimItems.length > 0 ? `${baseRef}-PAY` : baseRef,
           allocations: payrollItems.map((item) => ({
             payableId: item.payableId,
-            amountMinorUnits: item.pendingAmountMinorUnits,
+            amountMinorUnits: getCustomAmount(item),
           })),
         };
         promises.push(createHrmsSettlementApi(payrollPayload));
@@ -393,7 +414,7 @@ export default function ExecutiveEmployeeDuesPage() {
           bankReference: payrollItems.length > 0 ? `${baseRef}-CLM` : baseRef,
           allocations: claimItems.map((item) => ({
             payableId: item.payableId,
-            amountMinorUnits: item.pendingAmountMinorUnits,
+            amountMinorUnits: getCustomAmount(item),
           })),
         };
         promises.push(createHrmsSettlementApi(claimPayload));
@@ -406,13 +427,18 @@ export default function ExecutiveEmployeeDuesPage() {
         throw new Error(failed?.data?.message || "One or more settlements failed to process");
       }
 
-      const totalPaidAmount = itemsToPay.reduce((s, x) => s + (x.pendingAmountMinorUnits || 0), 0);
+      const totalPaidAmount = itemsToPay.reduce((s, x) => s + getCustomAmount(x), 0);
+      const totalPendingAmount = itemsToPay.reduce((s, x) => s + (x.pendingAmountMinorUnits || 0), 0);
+      let successMsg = `Payment of ${formatINR(totalPaidAmount)} recorded successfully! HRMS payroll & claims tracker synced.`;
+      if (totalPaidAmount < totalPendingAmount) {
+        successMsg += ` (Partial payment — ₹${((totalPendingAmount - totalPaidAmount) / 100).toFixed(2)} remaining dues will carry forward)`;
+      } else if (totalPaidAmount > totalPendingAmount) {
+        successMsg += ` (Excess payment of ₹${((totalPaidAmount - totalPendingAmount) / 100).toFixed(2)} recorded — HRMS notified)`;
+      }
       setPaymentModal((prev) => ({
         ...prev,
         loading: false,
-        success: `Payment of ${formatINR(
-          totalPaidAmount
-        )} recorded successfully! HRMS payroll & claims tracker synced to Paid.`,
+        success: successMsg,
       }));
 
       // Deselect the settled items
@@ -502,10 +528,18 @@ export default function ExecutiveEmployeeDuesPage() {
 
   const isSingle = (paymentModal.items || []).length === 1;
   const singleItem = paymentModal.items?.[0];
-  const totalModalAmount = (paymentModal.items || []).reduce(
+  const totalModalAmount = useMemo(() => {
+    return (paymentModal.items || []).reduce((sum, it) => {
+      const customVal = parseFloat(paymentModal.customAmounts?.[it.payableId]);
+      return sum + (!isNaN(customVal) ? Math.round(customVal * 100) : (it.pendingAmountMinorUnits || 0));
+    }, 0);
+  }, [paymentModal.items, paymentModal.customAmounts]);
+  const totalPendingModalAmount = (paymentModal.items || []).reduce(
     (sum, it) => sum + (it.pendingAmountMinorUnits || 0),
     0
   );
+  const paymentDifference = totalModalAmount - totalPendingModalAmount;
+  const paymentType = paymentDifference < 0 ? "partial" : paymentDifference > 0 ? "excess" : "exact";
   const modalPayrollItems = (paymentModal.items || []).filter((it) => it.sourceType !== "CLAIM");
   const modalClaimItems = (paymentModal.items || []).filter((it) => it.sourceType === "CLAIM");
   const modalEmployeesCount = useMemo(
@@ -1344,6 +1378,73 @@ export default function ExecutiveEmployeeDuesPage() {
                           {singleItem?.paymentId || singleItem?.sourceId}
                         </span>
                       </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-500 font-medium">Remaining Due</span>
+                        <span className="font-bold text-amber-700 tabular-nums">
+                          {formatINR(singleItem?.pendingAmountMinorUnits)}
+                        </span>
+                      </div>
+
+                      {/* Custom Amount Input */}
+                      <div className="pt-2 border-t border-slate-200 space-y-2">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Payment Amount (₹) <span className="text-red-500">*</span>
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <div className="relative flex-1">
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-semibold text-xs">₹</span>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={paymentModal.customAmounts[singleItem?.payableId] || ""}
+                              onChange={(e) =>
+                                setPaymentModal((prev) => ({
+                                  ...prev,
+                                  customAmounts: { ...prev.customAmounts, [singleItem.payableId]: e.target.value },
+                                }))
+                              }
+                              disabled={paymentModal.loading}
+                              className="w-full text-sm rounded-lg border border-slate-300 pl-7 pr-3 py-2 text-slate-800 font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPaymentModal((prev) => ({
+                                ...prev,
+                                customAmounts: {
+                                  ...prev.customAmounts,
+                                  [singleItem.payableId]: ((singleItem?.pendingAmountMinorUnits || 0) / 100).toFixed(2),
+                                },
+                              }))
+                            }
+                            disabled={paymentModal.loading}
+                            className="px-2.5 py-2 text-[11px] font-bold rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition-all whitespace-nowrap"
+                          >
+                            Pay Full
+                          </button>
+                        </div>
+                        {(() => {
+                          const customVal = parseFloat(paymentModal.customAmounts[singleItem?.payableId]);
+                          const pendingRupees = (singleItem?.pendingAmountMinorUnits || 0) / 100;
+                          if (isNaN(customVal) || customVal === pendingRupees) return null;
+                          if (customVal < pendingRupees) {
+                            return (
+                              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                Partial Payment — ₹{(pendingRupees - customVal).toFixed(2)} will remain as dues
+                              </div>
+                            );
+                          }
+                          return (
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-orange-700 bg-orange-50 border border-orange-200 rounded-lg px-2.5 py-1.5">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              Excess Payment — ₹{(customVal - pendingRupees).toFixed(2)} over the remaining due (will be recorded as advance/excess in HRMS)
+                            </div>
+                          );
+                        })()}
+                      </div>
                     </>
                   ) : (
                     <>
@@ -1371,46 +1472,127 @@ export default function ExecutiveEmployeeDuesPage() {
 
                       {/* Scrollable list of items to be settled */}
                       <div className="pt-2">
-                        <div className="text-[11px] font-bold text-slate-600 mb-1.5">
-                          Included Allocations:
+                        <div className="text-[11px] font-bold text-slate-600 mb-1.5 flex items-center justify-between">
+                          <span>Included Allocations:</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const resetAmounts = {};
+                              paymentModal.items.forEach((it) => {
+                                resetAmounts[it.payableId] = ((it.pendingAmountMinorUnits || 0) / 100).toFixed(2);
+                              });
+                              setPaymentModal((prev) => ({ ...prev, customAmounts: resetAmounts }));
+                            }}
+                            disabled={paymentModal.loading}
+                            className="text-[10px] font-bold text-blue-600 hover:text-blue-800 transition-colors"
+                          >
+                            Reset All to Full
+                          </button>
                         </div>
-                        <div className="max-h-36 overflow-y-auto divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs">
-                          {paymentModal.items.map((it, idx) => (
-                            <div key={it.payableId || idx} className="p-2 flex items-center justify-between hover:bg-slate-50">
-                              <div className="min-w-0 pr-2">
-                                <div className="font-semibold text-slate-800 truncate">
-                                  {it.employeeName} {it.employeeCode ? `(#${it.employeeCode})` : ""}
+                        <div className="max-h-52 overflow-y-auto divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs">
+                          {paymentModal.items.map((it, idx) => {
+                            const customVal = parseFloat(paymentModal.customAmounts[it.payableId]);
+                            const pendingRupees = (it.pendingAmountMinorUnits || 0) / 100;
+                            const isPartial = !isNaN(customVal) && customVal < pendingRupees;
+                            const isExcess = !isNaN(customVal) && customVal > pendingRupees;
+                            return (
+                              <div key={it.payableId || idx} className="p-2.5 hover:bg-slate-50 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <div className="min-w-0 pr-2">
+                                    <div className="font-semibold text-slate-800 truncate">
+                                      {it.employeeName} {it.employeeCode ? `(#${it.employeeCode})` : ""}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 flex items-center gap-1.5 font-mono">
+                                      <span
+                                        className={`px-1 py-0.2 rounded font-sans font-bold text-[9px] ${
+                                          it.sourceType === "CLAIM"
+                                            ? "bg-blue-100 text-blue-700"
+                                            : "bg-indigo-100 text-indigo-700"
+                                        }`}
+                                      >
+                                        {it.sourceType === "CLAIM" ? "Claim" : "Payroll"}
+                                      </span>
+                                      <span>{it.paymentId || it.sourceId}</span>
+                                      <span className="text-slate-400">•</span>
+                                      <span className="text-amber-600 font-sans font-semibold">Due: {formatINR(it.pendingAmountMinorUnits)}</span>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <div className="relative">
+                                      <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 font-semibold text-[11px]">₹</span>
+                                      <input
+                                        type="number"
+                                        min="0.01"
+                                        step="0.01"
+                                        value={paymentModal.customAmounts[it.payableId] || ""}
+                                        onChange={(e) =>
+                                          setPaymentModal((prev) => ({
+                                            ...prev,
+                                            customAmounts: { ...prev.customAmounts, [it.payableId]: e.target.value },
+                                          }))
+                                        }
+                                        disabled={paymentModal.loading}
+                                        className={`w-28 text-xs rounded-md border pl-5 pr-2 py-1.5 text-slate-800 font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                          isPartial ? "border-amber-300 bg-amber-50/50" : isExcess ? "border-orange-300 bg-orange-50/50" : "border-slate-300"
+                                        }`}
+                                      />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPaymentModal((prev) => ({
+                                          ...prev,
+                                          customAmounts: {
+                                            ...prev.customAmounts,
+                                            [it.payableId]: pendingRupees.toFixed(2),
+                                          },
+                                        }))
+                                      }
+                                      disabled={paymentModal.loading}
+                                      title="Reset to full due amount"
+                                      className="p-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 text-slate-500 hover:text-blue-600 transition-all text-[10px] font-bold"
+                                    >
+                                      Full
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="text-[10px] text-slate-500 flex items-center gap-1.5 font-mono">
-                                  <span
-                                    className={`px-1 py-0.2 rounded font-sans font-bold text-[9px] ${
-                                      it.sourceType === "CLAIM"
-                                        ? "bg-blue-100 text-blue-700"
-                                        : "bg-indigo-100 text-indigo-700"
-                                    }`}
-                                  >
-                                    {it.sourceType === "CLAIM" ? "Claim" : "Payroll"}
-                                  </span>
-                                  <span>{it.paymentId || it.sourceId}</span>
-                                </div>
+                                {isPartial && (
+                                  <div className="text-[10px] font-semibold text-amber-600 pl-0.5">
+                                    ↳ Partial — ₹{(pendingRupees - customVal).toFixed(2)} will remain as dues
+                                  </div>
+                                )}
+                                {isExcess && (
+                                  <div className="text-[10px] font-semibold text-orange-600 pl-0.5">
+                                    ↳ Excess — ₹{(customVal - pendingRupees).toFixed(2)} over due (advance/excess in HRMS)
+                                  </div>
+                                )}
                               </div>
-                              <div className="text-right shrink-0">
-                                <span className="font-bold text-slate-900 tabular-nums">
-                                  {formatINR(it.pendingAmountMinorUnits)}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     </>
                   )}
 
-                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700">Total Disbursement Amount</span>
-                    <span className="text-lg font-black text-emerald-600 tabular-nums">
-                      {formatINR(totalModalAmount)}
-                    </span>
+                  <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-700">Total Disbursement Amount</span>
+                      <span className="text-lg font-black text-emerald-600 tabular-nums">
+                        {formatINR(totalModalAmount)}
+                      </span>
+                    </div>
+                    {paymentType !== "exact" && (
+                      <div className={`flex items-center justify-between text-[11px] font-semibold ${
+                        paymentType === "partial" ? "text-amber-600" : "text-orange-600"
+                      }`}>
+                        <span>
+                          {paymentType === "partial" ? "Underpayment" : "Overpayment"} vs Pending Due
+                        </span>
+                        <span className="tabular-nums">
+                          {paymentType === "partial" ? "−" : "+"}{formatINR(Math.abs(paymentDifference))}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1482,10 +1664,35 @@ export default function ExecutiveEmployeeDuesPage() {
                 </div>
 
                 {/* Explanation Banner */}
-                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                  <p className="text-[11px] text-blue-700 leading-relaxed">
-                    Confirming will post <strong>Payment Voucher{isSingle ? "" : "(s)"}</strong> in Accounting and automatically sync this payment to HRMS, moving the tracker from <strong>Unpaid</strong> to <strong>Paid</strong>.
+                <div className={`p-3 rounded-xl border flex items-start gap-2.5 ${
+                  paymentType === "partial"
+                    ? "bg-amber-50 border-amber-200"
+                    : paymentType === "excess"
+                    ? "bg-orange-50 border-orange-200"
+                    : "bg-blue-50 border-blue-200"
+                }`}>
+                  <ShieldCheck className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    paymentType === "partial" ? "text-amber-600" : paymentType === "excess" ? "text-orange-600" : "text-blue-600"
+                  }`} />
+                  <p className={`text-[11px] leading-relaxed ${
+                    paymentType === "partial" ? "text-amber-700" : paymentType === "excess" ? "text-orange-700" : "text-blue-700"
+                  }`}>
+                    {paymentType === "partial" ? (
+                      <>
+                        <strong>Partial Payment:</strong> You are paying less than the total pending dues.
+                        The remaining balance of <strong>{formatINR(Math.abs(paymentDifference))}</strong> will carry forward as outstanding dues.
+                        HRMS will be notified of the underpayment.
+                      </>
+                    ) : paymentType === "excess" ? (
+                      <>
+                        <strong>Excess Payment:</strong> You are paying <strong>{formatINR(Math.abs(paymentDifference))}</strong> more than the pending dues.
+                        The excess amount will be recorded and HRMS will be notified of the overpayment under manual payment adjustments.
+                      </>
+                    ) : (
+                      <>
+                        Confirming will post <strong>Payment Voucher{isSingle ? "" : "(s)"}</strong> in Accounting and automatically sync this payment to HRMS, moving the tracker from <strong>Unpaid</strong> to <strong>Paid</strong>.
+                      </>
+                    )}
                   </p>
                 </div>
 
