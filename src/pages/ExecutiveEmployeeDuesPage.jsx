@@ -429,11 +429,16 @@ export default function ExecutiveEmployeeDuesPage() {
 
       const totalPaidAmount = itemsToPay.reduce((s, x) => s + getCustomAmount(x), 0);
       const totalPendingAmount = itemsToPay.reduce((s, x) => s + (x.pendingAmountMinorUnits || 0), 0);
-      let successMsg = `Payment of ${formatINR(totalPaidAmount)} recorded successfully! HRMS payroll & claims tracker synced.`;
+      const hasPayrollPaid = payrollItems.length > 0;
+      let successMsg = `Payment of ${formatINR(totalPaidAmount)} recorded successfully!`;
       if (totalPaidAmount < totalPendingAmount) {
-        successMsg += ` (Partial payment — ₹${((totalPendingAmount - totalPaidAmount) / 100).toFixed(2)} remaining dues will carry forward)`;
+        successMsg += ` HRMS updated to Partially Paid (₹${((totalPendingAmount - totalPaidAmount) / 100).toFixed(2)} remaining — salary slip remains locked until full payment).`;
       } else if (totalPaidAmount > totalPendingAmount) {
-        successMsg += ` (Excess payment of ₹${((totalPaidAmount - totalPendingAmount) / 100).toFixed(2)} recorded — HRMS notified)`;
+        successMsg += ` Full payment settled & excess of ₹${((totalPaidAmount - totalPendingAmount) / 100).toFixed(2)} recorded in HRMS${hasPayrollPaid ? " — salary slip unlocked & payslip email sent." : "."}`;
+      } else {
+        successMsg += hasPayrollPaid
+          ? " HRMS updated to Paid, salary slip unlocked & payslip email sent to employee."
+          : " HRMS claims tracker synced.";
       }
       setPaymentModal((prev) => ({
         ...prev,
@@ -1066,6 +1071,10 @@ export default function ExecutiveEmployeeDuesPage() {
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             <Check className="w-3 h-3" /> Paid
                           </span>
+                        ) : emp.totalPaidMinorUnits > 0 ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            <Clock className="w-3 h-3" /> Partially Paid
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
                             <Clock className="w-3 h-3" /> Pending
@@ -1215,7 +1224,7 @@ export default function ExecutiveEmployeeDuesPage() {
                                           </span>
                                         ) : item.status === "PARTIAL" ? (
                                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                            Partial
+                                            Partially Paid
                                           </span>
                                         ) : (
                                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
@@ -1681,16 +1690,16 @@ export default function ExecutiveEmployeeDuesPage() {
                       <>
                         <strong>Partial Payment:</strong> You are paying less than the total pending dues.
                         The remaining balance of <strong>{formatINR(Math.abs(paymentDifference))}</strong> will carry forward as outstanding dues.
-                        HRMS will be notified of the underpayment.
+                        HRMS status will be set to <strong>Partially Paid</strong> and the employee&apos;s <strong>Salary Slip will remain locked</strong> until full payment is completed.
                       </>
                     ) : paymentType === "excess" ? (
                       <>
                         <strong>Excess Payment:</strong> You are paying <strong>{formatINR(Math.abs(paymentDifference))}</strong> more than the pending dues.
-                        The excess amount will be recorded and HRMS will be notified of the overpayment under manual payment adjustments.
+                        Full liability is settled — HRMS will mark payroll as <strong>Paid</strong>, <strong>unlock &amp; email the Salary Slip</strong>, and log the overpayment adjustment.
                       </>
                     ) : (
                       <>
-                        Confirming will post <strong>Payment Voucher{isSingle ? "" : "(s)"}</strong> in Accounting and automatically sync this payment to HRMS, moving the tracker from <strong>Unpaid</strong> to <strong>Paid</strong>.
+                        Confirming will post <strong>Payment Voucher{isSingle ? "" : "(s)"}</strong> in Accounting, move HRMS payroll to <strong>Paid</strong>, <strong>unlock the Salary Slip</strong>, and <strong>automatically email the payslip PDF</strong> to the employee.
                       </>
                     )}
                   </p>
