@@ -368,7 +368,7 @@ export default function HrmsPayrollAccountingPage() {
             <label className="block space-y-1 text-sm">
               <span className="font-medium">Allowed bank ledgers</span>
               <select multiple value={(mappings.bankAccountIds || []).map(String)} onChange={(event) => updateMapping("bankAccountIds", [...event.target.selectedOptions].map((option) => option.value))} className="h-24 w-full rounded-lg border px-3 py-2 text-sm">
-                {bankAccounts.map((account) => <option key={account._id} value={account._id}>{account.code} — {account.name}</option>)}
+                {bankAccounts.map((account) => <option key={account._id} value={account._id}>{account.code} — {account.name}{account.groupName ? ` (${account.groupName})` : ""}</option>)}
               </select>
             </label>
           </div>
@@ -446,7 +446,7 @@ export default function HrmsPayrollAccountingPage() {
           </select>
         </div>
         <form onSubmit={submitSettlement} className="grid gap-3 md:grid-cols-4">
-          <label className="space-y-1 text-sm"><span>Bank ledger</span><select required value={bankAccountId} onChange={(event) => setBankAccountId(event.target.value)} className="w-full rounded-lg border px-3 py-2"><option value="">Select bank</option>{bankAccounts.filter((item) => (mappings.bankAccountIds || []).includes(String(item._id))).map((account) => <option key={account._id} value={account._id}>{account.code} — {account.name}</option>)}</select></label>
+          <label className="space-y-1 text-sm"><span>Bank ledger</span><select required value={bankAccountId} onChange={(event) => setBankAccountId(event.target.value)} className="w-full rounded-lg border px-3 py-2"><option value="">Select bank</option>{bankAccounts.filter((item) => (mappings.bankAccountIds || []).includes(String(item._id))).map((account) => <option key={account._id} value={account._id}>{account.code} — {account.name}{account.groupName ? ` (${account.groupName})` : ""}</option>)}</select></label>
           <label className="space-y-1 text-sm"><span>Payment date</span><input required type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="w-full rounded-lg border px-3 py-2" /></label>
           <label className="space-y-1 text-sm"><span>Bank reference / UTR</span><input required value={bankReference} onChange={(event) => setBankReference(event.target.value)} className="w-full rounded-lg border px-3 py-2" /></label>
           <div className="flex items-end"><button disabled={settling || !visiblePayables.length || !canSettle} className="w-full rounded-lg bg-emerald-700 px-4 py-2.5 font-semibold text-white disabled:opacity-50">{settling ? "Posting…" : `Post ${toCurrency(selectedTotal, currency)}`}</button></div>

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   BarChart3,
+  Calendar,
   Check,
   CheckCircle2,
   Download,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   Unlink,
   Upload,
   X,
@@ -23,13 +25,15 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import {
   autoMatchBankTransactionsApi,
+  createEntryFromBankTransactionApi,
   createPaymentFromBankTransactionApi,
+  deleteBankTransactionApi,
   getReconciliationOverviewApi,
   manualMatchApi,
   unmatchApi,
   uploadBankStatementApi,
 } from "../apis/reconciliationApi";
-import { getAccountsApi } from "../apis/accountApi";
+import { getAccountsApi, isBankLikeLedger } from "../apis/accountApi";
 import AccountSearchDropdown from "../components/AccountSearchDropdown";
 
 const statusStyles = {
@@ -109,6 +113,16 @@ const normalize = (value) =>
     .replace(/[\r\n_\-()/]+/g, " ")
     .replace(/\s+/g, " ");
 
+const PLACEHOLDER_REFS = new Set(["", "-", "--", "NA", "N/A", "NIL", "NONE", "NULL"]);
+const sanitizeRef = (value) => {
+  const text = String(value ?? "").trim();
+  return PLACEHOLDER_REFS.has(text.toUpperCase()) ? "" : text;
+};
+
+/**
+ * Parses Indian DD/MM/YYYY [HH:mm:ss AM/PM], DD-MM-YYYY, ISO YYYY-MM-DD, and Excel date serials
+ * WITHOUT misinterpreting DD/MM/YYYY as MM/DD/YYYY via native Date(text).
+ */
 const parseUploadedDate = (value) => {
   if (value == null || value === "") return null;
 
@@ -123,55 +137,78 @@ const parseUploadedDate = (value) => {
   const text = String(value).trim();
   if (!text) return null;
 
+  // 1. Check DD/MM/YYYY or DD-MM-YYYY (with optional time) FIRST
+  const dmyMatch = text.match(
+    /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i,
+  );
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = Number(dmyMatch[2]);
+    let year = Number(dmyMatch[3]);
+    if (year < 100) year += 2000;
+
+    let hour = Number(dmyMatch[4] || 0);
+    const minute = Number(dmyMatch[5] || 0);
+    const second = Number(dmyMatch[6] || 0);
+    const meridiem = (dmyMatch[7] || "").toUpperCase();
+    if (meridiem === "PM" && hour < 12) hour += 12;
+    if (meridiem === "AM" && hour === 12) hour = 0;
+
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const parsed = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+      if (
+        !Number.isNaN(parsed.getTime()) &&
+        parsed.getUTCFullYear() === year &&
+        parsed.getUTCMonth() === month - 1 &&
+        parsed.getUTCDate() === day
+      ) {
+        return parsed.toISOString();
+      }
+    }
+  }
+
+  // 2. ISO YYYY-MM-DD
+  const isoMatch = text.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[T\s](.*))?$/);
+  if (isoMatch) {
+    const isoDate = new Date(text);
+    if (!Number.isNaN(isoDate.getTime())) {
+      return isoDate.toISOString();
+    }
+  }
+
+  // 3. Fallback e.g. "06 Apr 2026"
   const directDate = new Date(text);
   if (!Number.isNaN(directDate.getTime())) {
     return directDate.toISOString();
-  }
-
-  const normalized = text.replace(/\./g, "/").replace(/-/g, "/");
-  const parts = normalized
-    .split("/")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (parts.length === 3) {
-    const [a, b, c] = parts;
-    const year = Number(c.length === 2 ? `20${c}` : c);
-    const day = Number(a);
-    const month = Number(b);
-    const parsed = new Date(year, month - 1, day);
-    if (
-      !Number.isNaN(parsed.getTime()) &&
-      parsed.getFullYear() === year &&
-      parsed.getMonth() === month - 1 &&
-      parsed.getDate() === day
-    ) {
-      return parsed.toISOString();
-    }
   }
 
   return null;
 };
 
 const BANK_STATEMENT_FIELDS = [
-  { key: "transactionDate", label: "Date" },
-  { key: "description", label: "Particulars" },
-  { key: "referenceNumber", label: "Instrument No" },
-  { key: "debitAmount", label: "Withdrawals" },
-  { key: "creditAmount", label: "Deposits" },
-  { key: "amount", label: "Amount" },
-  { key: "direction", label: "Cr/Dr" },
-  { key: "closingBalance", label: "Balance" },
+  { key: "transactionDate", label: "Value / Txn Date" },
+  { key: "postedDate", label: "Posted Date (Optional)" },
+  { key: "description", label: "Particulars / Desc" },
+  { key: "referenceNumber", label: "Txn ID / Ref / UTR" },
+  { key: "chequeNo", label: "Cheque No (Optional)" },
+  { key: "debitAmount", label: "Withdrawals (DR)" },
+  { key: "creditAmount", label: "Deposits (CR)" },
+  { key: "amount", label: "Transaction Amount" },
+  { key: "direction", label: "Cr / Dr" },
+  { key: "closingBalance", label: "Available Balance" },
 ];
 
 const FIELD_ALIASES = {
-  transactionDate: ["date", "transaction date", "txn date", "posting date", "value date", "value date inr"],
-  description: ["particulars", "narration", "description", "remarks", "transaction details", "details", "particulars details"],
-  referenceNumber: ["instrument no", "ref no", "reference", "utr", "utr number", "transaction id", "cheque no", "chq no", "ref number", "reference number"],
+  transactionDate: ["value date", "value date inr", "date", "transaction date", "txn date", "posting date"],
+  postedDate: ["txn posted date", "posted date", "post date", "transaction posted date"],
+  description: ["description", "particulars", "narration", "remarks", "transaction details", "details", "particulars details"],
+  referenceNumber: ["transaction id", "txn id", "utr", "utr number", "ref no", "reference", "ref number", "reference number", "reference no"],
+  chequeNo: ["chequeno", "cheque no", "chq no", "instrument no", "instrument number"],
   debitAmount: ["withdrawal", "withdrawals", "debit", "debit amount", "dr amount", "paid out", "withdrawal amount"],
   creditAmount: ["deposit", "deposits", "credit", "credit amount", "cr amount", "paid in", "deposit amount"],
-  amount: ["amount", "transaction amount", "amount inr", "amount (inr)", "value", "transaction value", "net amount", "debit credit amount"],
-  direction: ["type", "transaction type", "cr dr", "dr cr", "debit credit", "transaction mode", "credit debit", "direction", "cr/dr"],
-  closingBalance: ["balance", "closing balance", "running balance", "available balance", "balance inr"],
+  amount: ["transaction amount inr", "transaction amount", "amount", "amount inr", "value", "transaction value", "net amount", "debit credit amount"],
+  direction: ["cr dr", "cr/dr", "dr cr", "type", "transaction type", "debit credit", "transaction mode", "credit debit", "direction"],
+  closingBalance: ["available balance inr", "available balance", "closing balance", "running balance", "balance", "balance inr"],
 };
 
 const normalizeHeader = (value = "") => normalize(value);
@@ -195,12 +232,12 @@ const detectColumnMapping = (columns = []) => {
 
   Object.keys(FIELD_ALIASES).forEach((fieldKey) => {
     const aliases = FIELD_ALIASES[fieldKey] || [];
-    const exactMatch = normalizedColumns.find(({ normalized }) =>
-      aliases.some((alias) => normalized === normalizeHeader(alias)),
-    );
-    if (exactMatch) {
-      mapping[fieldKey] = exactMatch.column;
-      return;
+    for (const alias of aliases) {
+      const exactMatch = normalizedColumns.find(({ normalized }) => normalized === normalizeHeader(alias));
+      if (exactMatch) {
+        mapping[fieldKey] = exactMatch.column;
+        return;
+      }
     }
 
     const containsMatches = normalizedColumns.flatMap(({ column, normalized }) =>
@@ -217,7 +254,7 @@ const detectColumnMapping = (columns = []) => {
 };
 
 const parseAmount = (value) => {
-  if (value == null || value === "") return 0;
+  if (value == null || value === "" || String(value).trim() === "-") return 0;
   if (typeof value === "number" && Number.isFinite(value)) return Math.abs(value);
 
   const text = String(value).trim();
@@ -236,12 +273,38 @@ const parseAmount = (value) => {
   return numberMatch ? Math.abs(Number(numberMatch[0])) : 0;
 };
 
+const parseSignedBalance = (value) => {
+  if (value == null || value === "" || String(value).trim() === "-") return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+
+  const text = String(value).trim();
+  if (!text) return null;
+
+  const isNegative = text.startsWith("-") || /\(.*\)/.test(text) || /\b(?:DR|DEBIT)\b/i.test(text);
+  const cleaned = text
+    .replace(/[₹$€£,\s]/g, "")
+    .replace(/[()]/g, "")
+    .replace(/(?:CR|DR|CREDIT|DEBIT)$/i, "")
+    .trim();
+
+  if (!cleaned) return null;
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed)) return null;
+  return isNegative && parsed > 0 ? -parsed : parsed;
+};
+
 const readBankStatementRows = (sheet) => {
   const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false });
-  const headerIndex = matrix.slice(0, 20).findIndex((row) => {
+  const headerIndex = matrix.slice(0, 25).findIndex((row) => {
     const columns = row.map(normalize).filter(Boolean);
-    const hasDate = columns.some((column) => FIELD_ALIASES.transactionDate.some((alias) => column === normalize(alias) || column.includes(normalize(alias))));
-    const hasDescription = columns.some((column) => FIELD_ALIASES.description.some((alias) => column === normalize(alias) || column.includes(normalize(alias))));
+    const hasDate = columns.some((column) =>
+      [...FIELD_ALIASES.transactionDate, ...FIELD_ALIASES.postedDate].some(
+        (alias) => column === normalize(alias) || column.includes(normalize(alias)),
+      ),
+    );
+    const hasDescription = columns.some((column) =>
+      FIELD_ALIASES.description.some((alias) => column === normalize(alias) || column.includes(normalize(alias))),
+    );
     return hasDate && hasDescription;
   });
 
@@ -255,67 +318,87 @@ const readBankStatementRows = (sheet) => {
 const parseStatementRows = (rows = [], mapping = {}, selectedLedgerId = "", fileName = "") => {
   const referenceCounts = new Map();
   rows.forEach((row) => {
-    const reference = String(row[mapping.referenceNumber] || "").trim().toUpperCase();
-    if (reference) referenceCounts.set(reference, (referenceCounts.get(reference) || 0) + 1);
+    const ref = sanitizeRef(row[mapping.referenceNumber]) || sanitizeRef(row[mapping.chequeNo]);
+    const upper = ref.toUpperCase();
+    if (upper) referenceCounts.set(upper, (referenceCounts.get(upper) || 0) + 1);
   });
 
-  return rows.map((row, index) => {
-    const transactionDate = parseUploadedDate(row[mapping.transactionDate]);
-    let debitAmount = parseAmount(row[mapping.debitAmount]);
-    let creditAmount = parseAmount(row[mapping.creditAmount]);
-    const singleAmount = parseAmount(row[mapping.amount]);
-    const directionFromCell = getDirection(row[mapping.direction]);
-    const inferredDirection = getAmountDirection(row[mapping.amount], mapping.amount) || directionFromCell;
+  const nonEmptyRows = rows.filter((row) =>
+    Object.values(row).some((v) => String(v ?? "").trim() !== ""),
+  );
+  const firstParsedDate = parseUploadedDate(nonEmptyRows[0]?.[mapping.transactionDate]) || parseUploadedDate(nonEmptyRows[0]?.[mapping.postedDate]);
+  const lastRow = nonEmptyRows[nonEmptyRows.length - 1];
+  const lastParsedDate = parseUploadedDate(lastRow?.[mapping.transactionDate]) || parseUploadedDate(lastRow?.[mapping.postedDate]);
+  const isDescending =
+    firstParsedDate && lastParsedDate
+      ? new Date(firstParsedDate).getTime() > new Date(lastParsedDate).getTime()
+      : false;
 
-    if (!debitAmount && !creditAmount && singleAmount) {
-      if (inferredDirection === "DEBIT") debitAmount = singleAmount;
-      else if (inferredDirection === "CREDIT") creditAmount = singleAmount;
-      else if (String(row[mapping.amount] ?? "").includes("-")) debitAmount = singleAmount;
-      else creditAmount = singleAmount;
-    }
+  return nonEmptyRows.map((row, index) => {
+      const valueDate = parseUploadedDate(row[mapping.transactionDate]);
+      const postedAt = parseUploadedDate(row[mapping.postedDate]);
+      const transactionDate = valueDate || postedAt;
 
-    const closingBalance = parseAmount(row[mapping.closingBalance]);
-    const referenceNumber = String(row[mapping.referenceNumber] || "").trim();
-    const description = String(row[mapping.description] || "").trim();
-    const errors = [];
-    const warnings = [];
+      let debitAmount = parseAmount(row[mapping.debitAmount]);
+      let creditAmount = parseAmount(row[mapping.creditAmount]);
+      const singleAmount = parseAmount(row[mapping.amount]);
+      const directionFromCell = getDirection(row[mapping.direction]);
+      const inferredDirection = getAmountDirection(row[mapping.amount], mapping.amount) || directionFromCell;
 
-    if (!transactionDate) errors.push("Invalid or missing date");
-    if (!description) errors.push("Missing description");
-    if (!debitAmount && !creditAmount && !singleAmount) errors.push("Withdrawal or deposit is required");
-    if (debitAmount > 0 && creditAmount > 0) errors.push("Both withdrawal and deposit cannot be filled");
-    if (!referenceNumber) warnings.push("Missing instrument/reference number");
-    if (referenceNumber && referenceCounts.get(referenceNumber.toUpperCase()) > 1) {
-      warnings.push("Duplicate reference in uploaded file");
-    }
+      if (!debitAmount && !creditAmount && singleAmount) {
+        if (inferredDirection === "DEBIT") debitAmount = singleAmount;
+        else if (inferredDirection === "CREDIT") creditAmount = singleAmount;
+        else if (String(row[mapping.amount] ?? "").includes("-")) debitAmount = singleAmount;
+        else creditAmount = singleAmount;
+      }
 
-    const direction =
-      creditAmount > 0
-        ? "CREDIT"
-        : debitAmount > 0
-          ? "DEBIT"
-          : inferredDirection || directionFromCell || "";
-    const amount = direction === "CREDIT" ? creditAmount : direction === "DEBIT" ? debitAmount : singleAmount || 0;
+      const closingBalance = parseSignedBalance(row[mapping.closingBalance]);
+      const primaryRef = sanitizeRef(row[mapping.referenceNumber]);
+      const chequeRef = sanitizeRef(row[mapping.chequeNo]);
+      const referenceNumber = primaryRef || chequeRef;
+      const description = String(row[mapping.description] || "").trim();
+      const errors = [];
+      const warnings = [];
 
-    return {
-      rowNumber: index + 2,
-      originalRowData: row,
-      transactionDate,
-      valueDate: transactionDate,
-      description,
-      referenceNumber,
-      debitAmount: debitAmount || 0,
-      creditAmount: creditAmount || 0,
-      amount,
-      direction,
-      closingBalance: Number.isNaN(closingBalance) ? null : closingBalance,
-      bankLedgerId: selectedLedgerId,
-      fileName,
-      errors,
-      warnings,
-      validationStatus: errors.length ? "ERROR" : warnings.length ? "WARNING" : "VALID",
-    };
-  });
+      if (!transactionDate) errors.push("Invalid or missing date");
+      if (!description) errors.push("Missing description");
+      if (!debitAmount && !creditAmount && !singleAmount) errors.push("Withdrawal or deposit is required");
+      if (debitAmount > 0 && creditAmount > 0) errors.push("Both withdrawal and deposit cannot be filled");
+      if (!referenceNumber) warnings.push("Missing Txn ID / reference number");
+      if (referenceNumber && referenceCounts.get(referenceNumber.toUpperCase()) > 1) {
+        warnings.push("Duplicate reference in uploaded file");
+      }
+
+      const direction =
+        creditAmount > 0
+          ? "CREDIT"
+          : debitAmount > 0
+            ? "DEBIT"
+            : inferredDirection || directionFromCell || "";
+      const amount = direction === "CREDIT" ? creditAmount : direction === "DEBIT" ? debitAmount : singleAmount || 0;
+
+      return {
+        rowNumber: index + 2,
+        statementOrder: isDescending ? nonEmptyRows.length - index : index + 1,
+        originalRowData: row,
+        transactionDate,
+        valueDate: valueDate || transactionDate,
+        postedAt: postedAt || transactionDate,
+        description,
+        referenceNumber,
+        chequeNo: chequeRef,
+        debitAmount: debitAmount || 0,
+        creditAmount: creditAmount || 0,
+        amount,
+        direction,
+        closingBalance,
+        bankLedgerId: selectedLedgerId,
+        fileName,
+        errors,
+        warnings,
+        validationStatus: errors.length ? "ERROR" : warnings.length ? "WARNING" : "VALID",
+      };
+    });
 };
 
 const getAvailablePaymentAmount = (payment) => {
@@ -428,10 +511,22 @@ export default function BankReconciliationPage() {
 
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [search, setSearch] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [selectedBankId, setSelectedBankId] = useState(null);
   const [allocationDrafts, setAllocationDrafts] = useState({});
   const [matchNote, setMatchNote] = useState("");
   const [activePanel, setActivePanel] = useState("bank");
+  const [missingEntryMode, setMissingEntryMode] = useState("journal");
+  const [entryForm, setEntryForm] = useState({
+    offsetAccountId: "",
+    amount: "",
+    date: "",
+    voucherType: "",
+    reference: "",
+    narration: "",
+    partyName: "",
+  });
   const [paymentForm, setPaymentForm] = useState({
     invoiceId: "",
     amountPaid: "",
@@ -463,6 +558,8 @@ export default function BankReconciliationPage() {
     statusFilter,
     search,
     selectedLedgerId,
+    startDate,
+    endDate,
   ];
   const invalidate = () =>
     queryClient.invalidateQueries({
@@ -476,8 +573,10 @@ export default function BankReconciliationPage() {
   });
 
   const allAccounts = accountsQuery.data?.data || [];
-  const bankAccounts = allAccounts.filter((acc) =>
-    (acc.groupName || "").toLowerCase().includes("bank"),
+  const bankAccounts = allAccounts.filter((acc) => isBankLikeLedger(acc));
+  const offsetAccounts = useMemo(
+    () => allAccounts.filter((acc) => acc._id !== selectedLedgerId),
+    [allAccounts, selectedLedgerId],
   );
 
   const overviewQuery = useQuery({
@@ -487,6 +586,8 @@ export default function BankReconciliationPage() {
         status: statusFilter,
         search,
         bankLedgerId: selectedLedgerId,
+        ...(startDate ? { startDate } : {}),
+        ...(endDate ? { endDate } : {}),
       }),
     enabled: Boolean(companyId && selectedLedgerId),
   });
@@ -632,6 +733,41 @@ export default function BankReconciliationPage() {
       });
       toast.success("Payment created and linked");
     },
+    onError: (error) => {
+      toast.error(error?.response?.data?.message || error?.message || "Failed to create payment");
+    },
+  });
+
+  const createEntryMutation = useMutation({
+    mutationFn: createEntryFromBankTransactionApi,
+    onSuccess: () => {
+      invalidate();
+      setEntryForm({
+        offsetAccountId: "",
+        amount: "",
+        date: "",
+        voucherType: "",
+        reference: "",
+        narration: "",
+        partyName: "",
+      });
+      toast.success("Journal entry created and reconciled");
+    },
+    onError: (error) => {
+      toast.error(error?.response?.data?.message || error?.message || "Failed to create entry");
+    },
+  });
+
+  const deleteBankRowMutation = useMutation({
+    mutationFn: (bankTxId) => deleteBankTransactionApi(companyId, bankTxId),
+    onSuccess: (_, deletedId) => {
+      invalidate();
+      if (selectedBankId === deletedId) setSelectedBankId(null);
+      toast.success("Bank statement row deleted");
+    },
+    onError: (error) => {
+      toast.error(error?.response?.data?.message || error?.message || "Could not delete bank row");
+    },
   });
 
   const rawData = overviewQuery.data?.data || {};
@@ -715,11 +851,19 @@ export default function BankReconciliationPage() {
 
   const filteredPayments = useMemo(() => {
     if (!selectedBank) return payments;
-    return payments.filter(
-      (payment) =>
-        payment.reconciliationStatus !== "MATCHED" ||
-        (payment.matchedBankTransactionIds || []).includes(selectedBank._id),
-    );
+    const bankType = String(selectedBank.type || selectedBank.direction || "").toUpperCase();
+    const expectedLedgerDir = bankType === "CREDIT" ? "DEBIT" : bankType === "DEBIT" ? "CREDIT" : null;
+    return payments
+      .filter(
+        (payment) =>
+          payment.reconciliationStatus !== "MATCHED" ||
+          (payment.matchedBankTransactionIds || []).includes(selectedBank._id),
+      )
+      .sort((a, b) => {
+        const aCompat = expectedLedgerDir && String(a.transactionType || "").toUpperCase() === expectedLedgerDir ? 1 : 0;
+        const bCompat = expectedLedgerDir && String(b.transactionType || "").toUpperCase() === expectedLedgerDir ? 1 : 0;
+        return bCompat - aCompat;
+      });
   }, [payments, selectedBank]);
 
   const selectedAllocations = useMemo(
@@ -743,6 +887,14 @@ export default function BankReconciliationPage() {
     ? getAvailableBankAmount(selectedBank)
     : 0;
   const balanceSummary = useMemo(() => {
+    if (rawData.summaryStats) {
+      return {
+        matchedBalance: Number(rawData.summaryStats.matchedBalance || 0),
+        unmatchedBalance: Number(rawData.summaryStats.unmatchedBalance || 0),
+        unmatchedItems: Number(rawData.summaryStats.unmatchedItems || 0),
+      };
+    }
+
     const bankMatchedBalance = bankTransactions.reduce((sum, transaction) => {
       const amount = Number(transaction.amount || 0);
       const allocatedAmount = Number(transaction.allocatedAmount || 0);
@@ -767,6 +919,7 @@ export default function BankReconciliationPage() {
         (rawData.bankSummary?.unmatched || 0),
     };
   }, [
+    rawData.summaryStats,
     bankTransactions,
     payments,
     rawData.bankSummary?.unmatched,
@@ -865,8 +1018,11 @@ export default function BankReconciliationPage() {
     const transactions = uploadPreview.parsedRows.map((row) => ({
       transactionDate: row.transactionDate,
       valueDate: row.valueDate,
+      postedAt: row.postedAt,
+      statementOrder: row.statementOrder,
       description: row.description,
       referenceNumber: row.referenceNumber,
+      chequeNo: row.chequeNo,
       reference: row.referenceNumber,
       debitAmount: row.debitAmount,
       creditAmount: row.creditAmount,
@@ -996,6 +1152,29 @@ export default function BankReconciliationPage() {
         reference: paymentForm.reference || selectedBank.reference,
         notes: paymentForm.notes || selectedBank.description,
       },
+    });
+  };
+
+  const createEntryFromBank = () => {
+    if (!selectedBank) {
+      toast.error("Select a bank transaction first");
+      return;
+    }
+    if (!entryForm.offsetAccountId) {
+      toast.error("Choose an expense, income, party, or contra account");
+      return;
+    }
+    createEntryMutation.mutate({
+      companyId,
+      bankTransactionId: selectedBank._id,
+      bankLedgerId: selectedLedgerId,
+      offsetAccountId: entryForm.offsetAccountId,
+      amount: Number(entryForm.amount || availableSelectedBankAmount || 0),
+      date: entryForm.date || selectedBank.transactionDate,
+      voucherType: entryForm.voucherType || undefined,
+      reference: entryForm.reference || selectedBank.reference,
+      narration: entryForm.narration || selectedBank.description,
+      partyName: entryForm.partyName || "",
     });
   };
 
@@ -1137,7 +1316,7 @@ export default function BankReconciliationPage() {
           </div>
         )}
 
-        <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 lg:flex-row">
+        <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 xl:flex-row xl:items-center">
           <div className="relative flex-1">
             <Search
               size={14}
@@ -1146,9 +1325,43 @@ export default function BankReconciliationPage() {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by reference or description"
+              placeholder="Search by reference, UTR, employee, or narration..."
               className="w-full rounded-xl border border-slate-200 px-9 py-2.5 text-sm outline-none transition focus:border-blue-300"
             />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
+              <Calendar size={13} className="text-slate-400" />
+              <span className="font-semibold text-slate-500">From</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="bg-transparent text-xs font-medium text-slate-800 outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
+              <Calendar size={13} className="text-slate-400" />
+              <span className="font-semibold text-slate-500">To</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="bg-transparent text-xs font-medium text-slate-800 outline-none"
+              />
+            </div>
+            {(startDate || endDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStartDate("");
+                  setEndDate("");
+                }}
+                className="rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                Clear Dates
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {["ALL", "UNMATCHED", "PARTIAL", "MATCHED"].map((item) => (
@@ -1171,21 +1384,26 @@ export default function BankReconciliationPage() {
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500">Bank Balance</p>
+          <p className="text-xs font-semibold text-slate-500">
+            {brs.statementClosingBalance != null ? "Statement Closing Balance" : "Reconciled Bank Balance"}
+          </p>
           <p className="mt-2 text-2xl font-black text-slate-900">
-            {fmtCurrency(Math.abs(brs.bankBalance || 0))}
+            {fmtCurrency(brs.bankBalance || 0)}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <p className="text-xs font-semibold text-slate-500">Book Balance</p>
           <p className="mt-2 text-2xl font-black text-slate-900">
-            {fmtCurrency(Math.abs(brs.bookBalance || 0))}
+            {fmtCurrency(brs.bookBalance || 0)}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <p className="text-xs font-semibold text-slate-500">Difference</p>
-          <p className="mt-2 text-2xl font-black text-slate-900">
-            {fmtCurrency(Math.abs(brs.difference || 0))}
+          <p className="text-xs font-semibold text-slate-500">Unreconciled Variance</p>
+          <p className={`mt-2 text-2xl font-black ${Math.abs(brs.unexplainedVariance || 0) < 0.01 ? "text-emerald-700" : "text-amber-700"}`}>
+            {fmtCurrency(Math.abs(brs.statementClosingBalance != null ? (brs.unexplainedVariance || 0) : (brs.difference || 0)))}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Timing diff: {fmtCurrency(brs.timingDifference || 0)}
           </p>
         </div>
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 shadow-sm">
@@ -1258,55 +1476,101 @@ export default function BankReconciliationPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
-                {bankTransactions.map((bankTransaction) => (
-                  <tr
-                    key={bankTransaction._id}
-                    onClick={() => {
-                      setSelectedBankId(
-                        bankTransaction._id === selectedBankId
-                          ? null
-                          : bankTransaction._id,
-                      );
-                      setAllocationDrafts({});
-                      setMatchNote("");
-                      setPaymentForm((current) => ({
-                        ...current,
-                        paymentDate:
-                          bankTransaction.transactionDate?.slice?.(0, 10) || "",
-                        reference: bankTransaction.reference || "",
-                        notes: bankTransaction.description || "",
-                      }));
-                    }}
-                    className={`cursor-pointer transition ${
-                      selectedBankId === bankTransaction._id
-                        ? "bg-blue-50"
-                        : "hover:bg-slate-50"
-                    }`}
-                  >
-                    <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
-                      {fmtDate(bankTransaction.transactionDate)}
-                    </td>
-                    <td className="px-3 py-2.5 font-black text-slate-900 whitespace-nowrap">
-                      {fmtCurrency(bankTransaction.amount)}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-600 max-w-[180px] truncate">
-                      {bankTransaction.reference || "—"}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
-                      {bankTransaction.type}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex flex-wrap gap-1">
-                        <StatusPill
-                          value={bankTransaction.reconciliationStatus}
-                        />
-                        {(bankTransaction.matchSuggestions || []).some(
-                          (item) => item.matchType === "POTENTIAL",
-                        ) && <StatusPill value="POTENTIAL" />}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {bankTransactions.map((bankTransaction) => {
+                  const isCredit = String(bankTransaction.type || "").toUpperCase() === "CREDIT";
+                  const avail = getAvailableBankAmount(bankTransaction);
+                  return (
+                    <tr
+                      key={bankTransaction._id}
+                      onClick={() => {
+                        const nextSelected = bankTransaction._id === selectedBankId ? null : bankTransaction._id;
+                        setSelectedBankId(nextSelected);
+                        setAllocationDrafts({});
+                        setMatchNote("");
+                        const txDate = bankTransaction.transactionDate?.slice?.(0, 10) || "";
+                        const txAvail = getAvailableBankAmount(bankTransaction);
+                        setPaymentForm((current) => ({
+                          ...current,
+                          amountPaid: txAvail ? String(txAvail) : "",
+                          paymentDate: txDate,
+                          reference: bankTransaction.reference || "",
+                          notes: bankTransaction.description || "",
+                        }));
+                        setEntryForm((current) => ({
+                          ...current,
+                          amount: txAvail ? String(txAvail) : "",
+                          date: txDate,
+                          reference: bankTransaction.reference || "",
+                          narration: bankTransaction.description || "",
+                        }));
+                        if (String(bankTransaction.type || "").toUpperCase() === "DEBIT") {
+                          setMissingEntryMode("journal");
+                        }
+                      }}
+                      className={`cursor-pointer transition ${
+                        selectedBankId === bankTransaction._id
+                          ? "bg-blue-50"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
+                        {fmtDate(bankTransaction.transactionDate)}
+                      </td>
+                      <td className="px-3 py-2.5 font-black text-slate-900 whitespace-nowrap">
+                        <div>{fmtCurrency(bankTransaction.amount)}</div>
+                        {bankTransaction.reconciliationStatus === "PARTIAL" && (
+                          <div className="text-[10px] font-semibold text-amber-700">
+                            Free: {fmtCurrency(avail)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-600 max-w-[210px]">
+                        <div className="truncate font-semibold text-slate-800">
+                          {bankTransaction.reference || "—"}
+                        </div>
+                        {bankTransaction.description ? (
+                          <div className="truncate text-[10px] text-slate-400" title={bankTransaction.description}>
+                            {bankTransaction.description}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            isCredit
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : "bg-rose-50 text-rose-700 border border-rose-200"
+                          }`}
+                        >
+                          {isCredit ? "CR (In)" : "DR (Out)"}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <StatusPill
+                            value={bankTransaction.reconciliationStatus}
+                          />
+                          {(bankTransaction.matchSuggestions || []).some(
+                            (item) => item.matchType === "POTENTIAL" || item.matchType === "PARTIAL",
+                          ) && <StatusPill value="POTENTIAL" />}
+                          {bankTransaction.reconciliationStatus === "UNMATCHED" && (
+                            <button
+                              type="button"
+                              title="Delete unmatched bank row"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteBankRowMutation.mutate(bankTransaction._id);
+                              }}
+                              className="ml-1 rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {!bankTransactions.length && (
                   <tr>
                     <td
@@ -1520,13 +1784,31 @@ export default function BankReconciliationPage() {
             ) : (
               <div className="mt-4 space-y-4">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                  <p className="text-xs font-semibold text-slate-500">
-                    Selected Bank Row
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-500">
+                      Selected Bank Row
+                    </p>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        String(selectedBank.type || "").toUpperCase() === "CREDIT"
+                          ? "bg-emerald-100 text-emerald-700"
+                          : "bg-rose-100 text-rose-700"
+                      }`}
+                    >
+                      {String(selectedBank.type || "").toUpperCase() === "CREDIT"
+                        ? "Deposit (CR)"
+                        : "Withdrawal (DR)"}
+                    </span>
+                  </div>
                   <p className="mt-1 font-bold text-slate-900">
                     {selectedBank.reference || "No reference"}
                   </p>
-                  <p className="text-xs text-slate-500">
+                  {selectedBank.description ? (
+                    <p className="mt-1 text-[11px] leading-4 text-slate-600 break-words">
+                      {selectedBank.description}
+                    </p>
+                  ) : null}
+                  <p className="mt-1 text-xs text-slate-500">
                     {fmtDate(selectedBank.transactionDate)}
                   </p>
                   <p className="mt-2 text-base font-black text-slate-900">
@@ -1535,6 +1817,43 @@ export default function BankReconciliationPage() {
                   <p className="text-xs text-slate-500">
                     Available: {fmtCurrency(availableSelectedBankAmount)}
                   </p>
+                  {(selectedBank.reconciliationAllocations || []).length > 0 && (
+                    <div className="mt-3 space-y-1.5 border-t border-slate-200 pt-2.5">
+                      <p className="text-[11px] font-bold text-emerald-700">
+                        Matched Book Entries ({selectedBank.reconciliationAllocations.length})
+                      </p>
+                      {selectedBank.reconciliationAllocations.map((alloc) => (
+                        <div
+                          key={alloc._id || `${alloc.bankTransactionId}-${alloc.bankLedgerTransactionId}`}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-slate-800">
+                              {alloc.bookEntry?.journalNumber || alloc.bookEntry?.reference || "Matched Journal"}
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              {fmtCurrency(alloc.allocatedAmount)} • {alloc.matchType}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              unlinkMutation.mutate({
+                                companyId,
+                                allocationId: alloc._id,
+                                paymentId: alloc.bankLedgerTransactionId,
+                                bankTransactionId: selectedBank._id,
+                              })
+                            }
+                            disabled={unlinkMutation.isPending}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            <Unlink size={11} /> Unlink
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {selectedSuggestions.length > 0 && (
@@ -1643,121 +1962,276 @@ export default function BankReconciliationPage() {
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-800">
-                Create Missing Payment
+                Record Missing Entry
               </h2>
               <FilePlus2 size={16} className="text-emerald-600" />
             </div>
-            <p className="mt-2 text-xs text-slate-500">
-              Use this only when the bank entry exists but the payment is
-              missing in books.
+            <p className="mt-1.5 text-xs text-slate-500">
+              When a bank transaction is not yet in books (e.g., bank charges,
+              salary payout, direct receipt, contra transfer, or invoice receipt),
+              create and link it in one step.
             </p>
 
-            <div className="mt-4 space-y-3">
-              <select
-                value={paymentForm.invoiceId}
-                onChange={(event) =>
-                  setPaymentForm((current) => ({
-                    ...current,
-                    invoiceId: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-emerald-300"
-              >
-                <option value="">Select invoice</option>
-                {openInvoices.map((invoice) => (
-                  <option key={invoice._id} value={invoice._id}>
-                    {invoice.invoiceNo} | {invoice.billTo?.name} |{" "}
-                    {fmtCurrency(invoice.remainingAmount)}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                step="0.01"
-                placeholder="Amount"
-                value={paymentForm.amountPaid}
-                onChange={(event) =>
-                  setPaymentForm((current) => ({
-                    ...current,
-                    amountPaid: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-emerald-300"
-              />
-              <input
-                type="date"
-                value={
-                  paymentForm.paymentDate
-                    ? paymentForm.paymentDate.slice(0, 10)
-                    : ""
-                }
-                onChange={(event) =>
-                  setPaymentForm((current) => ({
-                    ...current,
-                    paymentDate: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-emerald-300"
-              />
-              <input
-                placeholder="Reference"
-                value={paymentForm.reference}
-                onChange={(event) =>
-                  setPaymentForm((current) => ({
-                    ...current,
-                    reference: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-emerald-300"
-              />
-              <textarea
-                rows={3}
-                placeholder="Notes"
-                value={paymentForm.notes}
-                onChange={(event) =>
-                  setPaymentForm((current) => ({
-                    ...current,
-                    notes: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-emerald-300"
-              />
-
+            <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 text-xs font-semibold">
               <button
-                onClick={createPaymentFromBank}
-                disabled={!selectedBank || createPaymentMutation.isPending}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                type="button"
+                onClick={() => setMissingEntryMode("journal")}
+                className={`rounded-lg py-1.5 transition ${
+                  missingEntryMode === "journal"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
               >
-                <CheckCircle2 size={14} /> Create Payment And Link
+                Expense / Transfer / Income
+              </button>
+              <button
+                type="button"
+                onClick={() => setMissingEntryMode("invoice")}
+                className={`rounded-lg py-1.5 transition ${
+                  missingEntryMode === "invoice"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                Invoice Receipt
               </button>
             </div>
+
+            {missingEntryMode === "journal" ? (
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                    Counterparty / Category Ledger
+                  </label>
+                  <AccountSearchDropdown
+                    value={entryForm.offsetAccountId}
+                    onChange={(val) =>
+                      setEntryForm((current) => ({ ...current, offsetAccountId: val }))
+                    }
+                    options={offsetAccounts}
+                    placeholder="Select Expense, Vendor, Income, Bank..."
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Amount"
+                    value={entryForm.amount}
+                    onChange={(event) =>
+                      setEntryForm((current) => ({
+                        ...current,
+                        amount: event.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                  />
+                  <input
+                    type="date"
+                    value={entryForm.date ? entryForm.date.slice(0, 10) : ""}
+                    onChange={(event) =>
+                      setEntryForm((current) => ({
+                        ...current,
+                        date: event.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                  />
+                </div>
+                <input
+                  placeholder="Reference / UTR"
+                  value={entryForm.reference}
+                  onChange={(event) =>
+                    setEntryForm((current) => ({
+                      ...current,
+                      reference: event.target.value,
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                />
+                <textarea
+                  rows={2}
+                  placeholder="Narration"
+                  value={entryForm.narration}
+                  onChange={(event) =>
+                    setEntryForm((current) => ({
+                      ...current,
+                      narration: event.target.value,
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                />
+                <button
+                  type="button"
+                  onClick={createEntryFromBank}
+                  disabled={!selectedBank || availableSelectedBankAmount <= 0 || createEntryMutation.isPending}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <CheckCircle2 size={14} /> Post &amp; Reconcile Entry
+                </button>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {selectedBank && String(selectedBank.type || "").toUpperCase() === "DEBIT" && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-800">
+                    Selected row is a <strong>Debit (Withdrawal)</strong>. Invoice
+                    receipts require a <strong>Credit (Deposit)</strong> row. Use{" "}
+                    <em>Expense / Transfer / Income</em> instead.
+                  </div>
+                )}
+                <select
+                  value={paymentForm.invoiceId}
+                  onChange={(event) =>
+                    setPaymentForm((current) => ({
+                      ...current,
+                      invoiceId: event.target.value,
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-emerald-300"
+                >
+                  <option value="">Select open invoice</option>
+                  {openInvoices.map((invoice) => (
+                    <option key={invoice._id} value={invoice._id}>
+                      {invoice.invoiceNo} | {invoice.billTo?.name} |{" "}
+                      {fmtCurrency(invoice.remainingAmount)}
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Amount"
+                    value={paymentForm.amountPaid}
+                    onChange={(event) =>
+                      setPaymentForm((current) => ({
+                        ...current,
+                        amountPaid: event.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                  />
+                  <input
+                    type="date"
+                    value={
+                      paymentForm.paymentDate
+                        ? paymentForm.paymentDate.slice(0, 10)
+                        : ""
+                    }
+                    onChange={(event) =>
+                      setPaymentForm((current) => ({
+                        ...current,
+                        paymentDate: event.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                  />
+                </div>
+                <input
+                  placeholder="Reference"
+                  value={paymentForm.reference}
+                  onChange={(event) =>
+                    setPaymentForm((current) => ({
+                      ...current,
+                      reference: event.target.value,
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                />
+                <textarea
+                  rows={2}
+                  placeholder="Notes"
+                  value={paymentForm.notes}
+                  onChange={(event) =>
+                    setPaymentForm((current) => ({
+                      ...current,
+                      notes: event.target.value,
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-300"
+                />
+
+                <button
+                  type="button"
+                  onClick={createPaymentFromBank}
+                  disabled={
+                    !selectedBank ||
+                    String(selectedBank.type || "").toUpperCase() !== "CREDIT" ||
+                    createPaymentMutation.isPending
+                  }
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <CheckCircle2 size={14} /> Create Payment And Link
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-800">BRS Snapshot</h2>
+              <h2 className="text-sm font-bold text-slate-800">
+                Bank Reconciliation Statement (BRS)
+              </h2>
               <Landmark size={16} className="text-slate-600" />
             </div>
-            <div className="mt-4 space-y-3 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Book Balance</span>
+            <div className="mt-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2 text-sm">
+                <span className="font-semibold text-slate-600">Balance as per Books</span>
                 <span className="font-bold text-slate-900">
-                  {fmtCurrency(Math.abs(brs.bookBalance || 0))}
+                  {fmtCurrency(brs.bookBalance || 0)}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Bank Balance</span>
-                <span className="font-bold text-slate-900">
-                  {fmtCurrency(Math.abs(brs.bankBalance || 0))}
+              <div className="flex items-center justify-between text-emerald-700">
+                <span>(+) Unpresented Payments ({brs.counts?.unpresentedPayments || 0})</span>
+                <span className="font-semibold">{fmtCurrency(brs.unpresentedPayments || 0)}</span>
+              </div>
+              <div className="flex items-center justify-between text-rose-700">
+                <span>(−) Uncredited Deposits ({brs.counts?.uncreditedDeposits || 0})</span>
+                <span className="font-semibold">{fmtCurrency(brs.uncreditedDeposits || 0)}</span>
+              </div>
+              <div className="flex items-center justify-between text-emerald-700">
+                <span>(+) Bank Credits not in Books ({brs.counts?.bankCreditsNotInBooks || 0})</span>
+                <span className="font-semibold">{fmtCurrency(brs.bankCreditsNotInBooks || 0)}</span>
+              </div>
+              <div className="flex items-center justify-between text-rose-700 border-b border-slate-100 pb-2">
+                <span>(−) Bank Debits / Charges not in Books ({brs.counts?.bankDebitsNotInBooks || 0})</span>
+                <span className="font-semibold">{fmtCurrency(brs.bankDebitsNotInBooks || 0)}</span>
+              </div>
+              <div className="flex items-center justify-between text-sm pt-1">
+                <span className="font-bold text-slate-800">Reconciled Bank Balance</span>
+                <span className="font-black text-slate-900">
+                  {fmtCurrency(brs.reconciledBankBalance ?? brs.bankBalance ?? 0)}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Difference</span>
-                <span className="font-bold text-slate-900">
-                  {fmtCurrency(Math.abs(brs.difference || 0))}
-                </span>
-              </div>
-              <div className="rounded-xl border border-amber-100 bg-amber-50 p-3 text-xs text-amber-800">
+              {brs.statementClosingBalance != null && (
+                <>
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-slate-600">Statement Closing Balance</span>
+                    <span className="font-bold text-blue-700">
+                      {fmtCurrency(brs.statementClosingBalance)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-xs">
+                    <span className="font-semibold text-slate-600">Unexplained Variance</span>
+                    <span
+                      className={`font-black ${
+                        Math.abs(brs.unexplainedVariance || 0) < 0.01
+                          ? "text-emerald-700"
+                          : "text-amber-700"
+                      }`}
+                    >
+                      {fmtCurrency(brs.unexplainedVariance || 0)}
+                    </span>
+                  </div>
+                  {Math.abs(brs.openingBalanceGap || 0) >= 0.01 && (
+                    <div className="rounded-xl border border-blue-100 bg-blue-50 p-2.5 text-[11px] text-blue-800">
+                      Statement opening balance ({fmtCurrency(brs.impliedStatementOpeningBalance || 0)}) differs from Book ledger opening balance ({fmtCurrency(brs.openingBalance || 0)}) by{" "}
+                      <strong>{fmtCurrency(brs.openingBalanceGap)}</strong>.
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="rounded-xl border border-amber-100 bg-amber-50 p-3 text-[11px] text-amber-800">
                 Timing differences stay unmatched. Reconciliation only links
                 entries; it does not rewrite journals.
               </div>

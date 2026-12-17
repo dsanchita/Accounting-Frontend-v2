@@ -7,7 +7,7 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "react-toastify";
 import { useAuth } from "../contexts/AuthContext";
-import { getLedgerApi } from "../apis/accountApi";
+import { getLedgerApi, isBankLikeLedger } from "../apis/accountApi";
 import { formatCamelCase, formatCurrency } from "../utils/formatUtil";
 import LoadingComponent from "./LoadingComponent";
 import JournalPopupModal from "../modals/JournalPopupModal";
@@ -21,13 +21,6 @@ const BALANCE_COLORS = {
 const getBC = (t) => BALANCE_COLORS[(t || "").toUpperCase()] || BALANCE_COLORS.NEUTRAL;
 
 /* ─── single entry row ────────────────────────────────── */
-const bankKeywordPattern = /\b(bank|sbi|hdfc|icici|axis|kotak|pnb|canara|bob|boi|union bank|indusind|idfc|yes bank)\b/i;
-
-const isBankLikeLedger = (account) => {
-  const groupName = account?.groupName || "";
-  const accountName = account?.name || "";
-  return bankKeywordPattern.test(groupName) || bankKeywordPattern.test(accountName);
-};
 
 const getReconciliationUi = (entry) => {
   const unreconciledAmount = Number(entry?.unreconciledAmount || 0);

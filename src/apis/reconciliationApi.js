@@ -41,8 +41,23 @@ export const createPaymentFromBankTransactionApi = async (payload) => {
   return data;
 };
 
-export const getBankReconciliationStatementApi = async (companyId) => {
-  const { data } = await API.get(`/accounting/bank-reconciliation/brs/${companyId}`);
+export const createEntryFromBankTransactionApi = async (payload) => {
+  const { data } = await API.post("/accounting/bank-reconciliation/reconcile/create-entry", payload);
+  return data;
+};
+
+export const deleteBankTransactionApi = async (companyId, bankTransactionId) => {
+  const { data } = await API.delete(`/accounting/bank-reconciliation/bank/${companyId}/${bankTransactionId}`);
+  return data;
+};
+
+export const deleteImportBatchApi = async (companyId, importBatchId) => {
+  const { data } = await API.delete(`/accounting/bank-reconciliation/bank/batch/${companyId}/${importBatchId}`);
+  return data;
+};
+
+export const getBankReconciliationStatementApi = async (companyId, params = {}) => {
+  const { data } = await API.get(`/accounting/bank-reconciliation/brs/${companyId}`, { params });
   return data;
 };
 

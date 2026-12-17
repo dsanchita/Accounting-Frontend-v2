@@ -1,5 +1,18 @@
 import { API } from "./api";
 
+const BANK_KEYWORD_PATTERN = /\b(bank|sbi|hdfc|icici|axis|kotak|pnb|canara|bob|boi|union bank|indusind|idfc|yes bank)\b/i;
+
+export const isBankLikeLedger = (account, configuredBankIds = []) => {
+  if (!account) return false;
+  const accountId = account._id ? String(account._id) : "";
+  if (accountId && Array.isArray(configuredBankIds) && configuredBankIds.map(String).includes(accountId)) {
+    return true;
+  }
+  const groupName = String(account.groupName || "");
+  const accountName = String(account.name || "");
+  return BANK_KEYWORD_PATTERN.test(groupName) || BANK_KEYWORD_PATTERN.test(accountName);
+};
+
 const normalizeOpeningType = (value = "debit") =>
   String(value).trim().toLowerCase() === "credit" ? "credit" : "debit";
 
@@ -85,7 +98,7 @@ const toLegacyLedgerData = (report = {}) => {
   const openingType = report?.account?.normalBalance || "Debit";
   const closingBalance = Number(report?.summary?.closingBalance || 0);
   const transactions = report?.transactions || [];
-  const isBankLedger = (report?.account?.groupName || "").toUpperCase().includes("BANK");
+  const isBankLedger = isBankLikeLedger(report?.account);
 
   return {
     account: report.account,

@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
 import { useAuth } from "../contexts/AuthContext";
 import { getMonthlyReconciliationReportApi } from "../apis/reconciliationApi";
-import { getAccountsApi } from "../apis/accountApi";
+import { getAccountsApi, isBankLikeLedger } from "../apis/accountApi";
 import AccountSearchDropdown from "../components/AccountSearchDropdown";
 import TransactionDetailModal from "../components/TransactionDetailModal";
 import { useLocation } from "react-router-dom";
@@ -57,9 +57,7 @@ export default function MonthlyReconciliationReport() {
   });
 
   const allAccounts = accountsQuery.data?.data || [];
-  const bankAccounts = allAccounts.filter((acc) =>
-    (acc.groupName || "").toLowerCase().includes("bank")
-  );
+  const bankAccounts = allAccounts.filter((acc) => isBankLikeLedger(acc));
 
   const reportQuery = useQuery({
     queryKey: ["monthly-reconciliation-report", companyId, selectedBankLedgerId, startDate, endDate],
@@ -74,6 +72,7 @@ export default function MonthlyReconciliationReport() {
 
   const reportData = reportQuery.data?.data || {};
   const bankLedger = reportData.bankLedger || {};
+  const brs = reportData.brs || {};
   const summary = reportData.summary || {};
   const months = reportData.months || [];
   const filters = reportData.filters || {};
@@ -431,7 +430,54 @@ export default function MonthlyReconciliationReport() {
             </div>
 
             {/* Summary Section - Tally Style */}
-            <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <div className="mt-4 grid gap-4 md:grid-cols-3">
+              <div className="rounded border border-slate-300 bg-white">
+                <div className="border-b border-slate-300 bg-slate-100 px-3 py-2">
+                  <h3 className="text-sm font-bold text-slate-900">Tally BRS Summary (As on To Date)</h3>
+                </div>
+                <div className="p-3">
+                  <table className="w-full text-sm">
+                    <tbody>
+                      <tr className="border-b border-slate-200">
+                        <td className="py-1.5 font-semibold text-slate-700">Balance as per Books:</td>
+                        <td className="py-1.5 text-right font-bold text-slate-900">{fmtCurrency(brs.bookBalance || 0)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-200 text-emerald-700">
+                        <td className="py-1.5">(+) Unpresented Payments:</td>
+                        <td className="py-1.5 text-right font-semibold">{fmtCurrency(brs.unpresentedPayments || 0)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-200 text-rose-700">
+                        <td className="py-1.5">(−) Uncredited Deposits:</td>
+                        <td className="py-1.5 text-right font-semibold">{fmtCurrency(brs.uncreditedDeposits || 0)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-200 text-emerald-700">
+                        <td className="py-1.5">(+) Bank Credits not in Books:</td>
+                        <td className="py-1.5 text-right font-semibold">{fmtCurrency(brs.bankCreditsNotInBooks || 0)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-200 text-rose-700">
+                        <td className="py-1.5">(−) Bank Debits not in Books:</td>
+                        <td className="py-1.5 text-right font-semibold">{fmtCurrency(brs.bankDebitsNotInBooks || 0)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-200 bg-blue-50 font-bold">
+                        <td className="py-1.5 text-blue-900">Reconciled Bank Balance:</td>
+                        <td className="py-1.5 text-right text-blue-900">{fmtCurrency(brs.reconciledBankBalance ?? brs.bankBalance ?? 0)}</td>
+                      </tr>
+                      {brs.statementClosingBalance != null && (
+                        <>
+                          <tr className="border-b border-slate-200">
+                            <td className="py-1.5 font-semibold text-slate-700">Statement Closing Balance:</td>
+                            <td className="py-1.5 text-right font-bold text-slate-900">{fmtCurrency(brs.statementClosingBalance)}</td>
+                          </tr>
+                          <tr className="bg-amber-50 font-bold">
+                            <td className="py-1.5 text-amber-800">Unexplained Variance:</td>
+                            <td className="py-1.5 text-right text-amber-800">{fmtCurrency(brs.unexplainedVariance || 0)}</td>
+                          </tr>
+                        </>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
               <div className="rounded border border-slate-300 bg-white">
                 <div className="border-b border-slate-300 bg-slate-100 px-3 py-2">
                   <h3 className="text-sm font-bold text-slate-900">Bank Transactions Summary</h3>
