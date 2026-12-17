@@ -248,7 +248,9 @@ export default function ManualJournalPage() {
       try {
         setLoading(true);
         const response = await getAccountsApi(user?.company?._id);
-        setAccounts(response?.data || []);
+        setAccounts(
+          (response?.data || []).filter((account) => account.isActive !== false),
+        );
       } catch (error) {
         console.error("fetch error:", error);
         toast.error("Error loading accounts");

@@ -57,7 +57,9 @@ export default function MonthlyReconciliationReport() {
   });
 
   const allAccounts = accountsQuery.data?.data || [];
-  const bankAccounts = allAccounts.filter((acc) => isBankLikeLedger(acc));
+  const bankAccounts = allAccounts.filter(
+    (acc) => acc.isActive !== false && isBankLikeLedger(acc),
+  );
 
   const reportQuery = useQuery({
     queryKey: ["monthly-reconciliation-report", companyId, selectedBankLedgerId, startDate, endDate],

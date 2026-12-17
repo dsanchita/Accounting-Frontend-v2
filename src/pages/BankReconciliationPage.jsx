@@ -573,9 +573,14 @@ export default function BankReconciliationPage() {
   });
 
   const allAccounts = accountsQuery.data?.data || [];
-  const bankAccounts = allAccounts.filter((acc) => isBankLikeLedger(acc));
+  const bankAccounts = allAccounts.filter(
+    (acc) => acc.isActive !== false && isBankLikeLedger(acc),
+  );
   const offsetAccounts = useMemo(
-    () => allAccounts.filter((acc) => acc._id !== selectedLedgerId),
+    () =>
+      allAccounts.filter(
+        (acc) => acc.isActive !== false && acc._id !== selectedLedgerId,
+      ),
     [allAccounts, selectedLedgerId],
   );
 
