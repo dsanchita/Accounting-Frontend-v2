@@ -149,7 +149,30 @@ export default function ExecutiveEmployeeDuesPage() {
 
         const res = await getExecutiveEmployeeDuesApi(params);
         if (res?.data?.success) {
-          setReportData(res.data.data);
+          const nextData = res.data.data;
+          setReportData(nextData);
+          const openItemMap = new Map();
+          (nextData?.employees || []).forEach((emp) => {
+            (emp.items || []).forEach((it) => {
+              if (it.status !== "SETTLED" && (it.pendingAmountMinorUnits || 0) > 0) {
+                openItemMap.set(it.payableId, { item: it, employee: emp });
+              }
+            });
+          });
+          setSelectedPayables((prev) => {
+            const keys = Object.keys(prev);
+            if (!keys.length) return prev;
+            const pruned = {};
+            let changed = false;
+            for (const key of keys) {
+              if (openItemMap.has(key)) {
+                pruned[key] = openItemMap.get(key);
+              } else {
+                changed = true;
+              }
+            }
+            return changed ? pruned : prev;
+          });
         } else {
           setError(res?.data?.message || "Failed to load executive dues report");
         }
@@ -195,16 +218,17 @@ export default function ExecutiveEmployeeDuesPage() {
       .then((res) => {
         const data = res?.data?.data;
         if (data?.accounts) {
-          const bankIds = new Set(data?.config?.bankAccountIds || []);
+          const bankIds = new Set((data?.config?.bankAccountIds || []).map(String));
           const activeBanks = data.accounts.filter(
             (acc) =>
-              bankIds.has(acc._id) ||
-              acc.groupId?.nature === "Asset" ||
-              acc.groupName?.toLowerCase().includes("bank")
+              acc.groupId?.nature === "Asset" &&
+              (bankIds.has(String(acc._id)) || acc.groupName?.toLowerCase().includes("bank"))
           );
-          setBankAccounts(activeBanks.length > 0 ? activeBanks : data.accounts);
-          const firstConfigured = data.accounts.find((acc) => bankIds.has(acc._id))?._id;
-          setDefaultBankId(firstConfigured || activeBanks[0]?._id || "");
+          const assetAccounts = data.accounts.filter((acc) => acc.groupId?.nature === "Asset");
+          const selectableBanks = activeBanks.length > 0 ? activeBanks : assetAccounts;
+          setBankAccounts(selectableBanks);
+          const firstConfigured = selectableBanks.find((acc) => bankIds.has(String(acc._id)))?._id;
+          setDefaultBankId(firstConfigured || selectableBanks[0]?._id || "");
         }
       })
       .catch((err) => console.warn("Could not load company bank accounts:", err));
@@ -367,8 +391,8 @@ export default function ExecutiveEmployeeDuesPage() {
     // Validate custom amounts
     for (const item of itemsToPay) {
       const customVal = parseFloat(paymentModal.customAmounts[item.payableId]);
-      if (isNaN(customVal) || customVal <= 0) {
-        setPaymentModal((prev) => ({ ...prev, error: `Payment amount must be greater than ₹0 for ${item.employeeName}` }));
+      if (isNaN(customVal) || customVal <= 0 || Math.round(customVal * 100) < 1) {
+        setPaymentModal((prev) => ({ ...prev, error: `Payment amount must be at least ₹0.01 for ${item.employeeName}` }));
         return;
       }
     }
@@ -388,13 +412,13 @@ export default function ExecutiveEmployeeDuesPage() {
         return !isNaN(val) ? Math.round(val * 100) : item.pendingAmountMinorUnits;
       };
 
-      const promises = [];
+      const tasks = [];
 
       if (payrollItems.length > 0) {
         const payrollPayload = {
           companyId,
           settlementType: "PAYROLL",
-          bankAccountId,
+          ...(bankAccountId ? { bankAccountId } : {}),
           paymentDate,
           bankReference: claimItems.length > 0 ? `${baseRef}-PAY` : baseRef,
           allocations: payrollItems.map((item) => ({
@@ -402,14 +426,14 @@ export default function ExecutiveEmployeeDuesPage() {
             amountMinorUnits: getCustomAmount(item),
           })),
         };
-        promises.push(createHrmsSettlementApi(payrollPayload));
+        tasks.push({ items: payrollItems, promise: createHrmsSettlementApi(payrollPayload) });
       }
 
       if (claimItems.length > 0) {
         const claimPayload = {
           companyId,
           settlementType: "CLAIM",
-          bankAccountId,
+          ...(bankAccountId ? { bankAccountId } : {}),
           paymentDate,
           bankReference: payrollItems.length > 0 ? `${baseRef}-CLM` : baseRef,
           allocations: claimItems.map((item) => ({
@@ -417,14 +441,55 @@ export default function ExecutiveEmployeeDuesPage() {
             amountMinorUnits: getCustomAmount(item),
           })),
         };
-        promises.push(createHrmsSettlementApi(claimPayload));
+        tasks.push({ items: claimItems, promise: createHrmsSettlementApi(claimPayload) });
       }
 
-      const results = await Promise.all(promises);
-      const failed = results.find((res) => !res?.data?.success);
+      const settled = await Promise.allSettled(tasks.map((t) => t.promise));
+      const succeededItems = [];
+      const failedItems = [];
+      let firstError = null;
 
-      if (failed) {
-        throw new Error(failed?.data?.message || "One or more settlements failed to process");
+      settled.forEach((outcome, idx) => {
+        const batchItems = tasks[idx].items;
+        if (outcome.status === "fulfilled" && outcome.value?.data?.success) {
+          succeededItems.push(...batchItems);
+        } else {
+          failedItems.push(...batchItems);
+          if (!firstError) {
+            firstError =
+              outcome.status === "rejected"
+                ? outcome.reason
+                : new Error(outcome.value?.data?.message || "Settlement failed to process");
+          }
+        }
+      });
+
+      if (succeededItems.length > 0) {
+        setSelectedPayables((prev) => {
+          const next = { ...prev };
+          succeededItems.forEach((it) => {
+            delete next[it.payableId];
+          });
+          return next;
+        });
+      }
+
+      if (firstError) {
+        console.error(
+          "Error processing payment:",
+          firstError?.response?.data || firstError?.message || firstError
+        );
+        await fetchReport(true);
+        setPaymentModal((prev) => ({
+          ...prev,
+          items: failedItems,
+          loading: false,
+          error:
+            firstError?.response?.data?.message ||
+            firstError?.message ||
+            "Payment failed. Check your bank account configuration.",
+        }));
+        return;
       }
 
       const totalPaidAmount = itemsToPay.reduce((s, x) => s + getCustomAmount(x), 0);
@@ -446,21 +511,12 @@ export default function ExecutiveEmployeeDuesPage() {
         success: successMsg,
       }));
 
-      // Deselect the settled items
-      setSelectedPayables((prev) => {
-        const next = { ...prev };
-        itemsToPay.forEach((it) => {
-          delete next[it.payableId];
-        });
-        return next;
-      });
-
       await fetchReport(true);
       setTimeout(() => {
         setPaymentModal((prev) => ({ ...prev, isOpen: false }));
       }, 1500);
     } catch (err) {
-      console.error("Error processing payment:", err);
+      console.error("Error processing payment:", err?.response?.data || err);
       setPaymentModal((prev) => ({
         ...prev,
         loading: false,
