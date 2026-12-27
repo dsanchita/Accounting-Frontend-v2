@@ -3,6 +3,7 @@ import { Phone, MapPin, Edit, Mail, Eye } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
 import { checkAuthorization } from "../utils/checkAuthorization";
 import ClientDetailsModal from "./ClientDetailsModal";
+import { PartyFinancialSummaryBar } from "./PartyFinancialSummaryBar";
 import { ensureAddressArray, formatAddressText } from "../utils/masterLocationUtils";
 
 const COUNTRY_FLAG = {
@@ -21,7 +22,7 @@ const COUNTRY_FLAG = {
   Bhutan: "🇧🇹",
 };
 
-export default function ClientComponent({ client, onEdit }) {
+export default function ClientComponent({ client, financialSummary, onEdit }) {
   const { user } = useAuth();
   const [modalOpen, setModalOpen] = useState(false);
 
@@ -126,10 +127,21 @@ export default function ClientComponent({ client, onEdit }) {
               )}
             </div>
           </div>
+
+          <PartyFinancialSummaryBar
+            mode="client"
+            summary={financialSummary}
+            symbol={client.currencySymbol || "₹"}
+          />
         </div>
       </div>
 
-      <ClientDetailsModal isOpen={modalOpen} onClose={() => setModalOpen(false)} clientId={client._id} />
+      <ClientDetailsModal
+        isOpen={modalOpen}
+        onClose={() => setModalOpen(false)}
+        clientId={client._id}
+        financialSummary={financialSummary}
+      />
     </>
   );
 }

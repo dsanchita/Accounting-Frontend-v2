@@ -33,3 +33,11 @@ export const getPaginatedVendors = async (page, limit) => {
   return res.data;
 };
 
+export const getVendorFinancialSummaryApi = async (companyId, vendorId = null, signal) => {
+  const { data } = await API.get(`/masterData/vendor/financial-summary/${companyId}`, {
+    params: vendorId ? { vendorId } : undefined,
+    signal,
+  });
+  return data;
+};
+

@@ -32,18 +32,39 @@ import {
     Loader2,
 } from "lucide-react";
 import { checkAuthorization } from "../utils/checkAuthorization";
+import {
+    isPoClosed,
+    isPoOpen,
+    getPoInvoicedAmount,
+    getPoReceivedAmount,
+    getPoPendingPayment,
+    getPoInvoiceCounts,
+    buildPoInvoicesUrl,
+    buildSingleInvoiceUrl,
+} from "../utils/poStatusUtil";
 
-const StatCard = ({ label, value, icon: Icon, color }) => (
-    <div className="bg-white border rounded-md p-2 flex items-center justify-between shadow-sm">
-        <div>
-            <p className="text-[10px] text-gray-500">{label}</p>
-            <p className={`text-sm font-bold text-${color}-600`}>{value}</p>
+const STAT_CARD_STYLES = {
+    amber: { text: "text-amber-600", badge: "bg-amber-100" },
+    green: { text: "text-emerald-600", badge: "bg-emerald-100" },
+    rose: { text: "text-rose-600", badge: "bg-rose-100" },
+    emerald: { text: "text-emerald-600", badge: "bg-emerald-100" },
+};
+
+const StatCard = ({ label, value, subtext, icon: Icon, color = "amber" }) => {
+    const palette = STAT_CARD_STYLES[color] || STAT_CARD_STYLES.amber;
+    return (
+        <div className="bg-white border rounded-md p-2.5 flex items-center justify-between shadow-sm">
+            <div className="min-w-0">
+                <p className="text-[10px] text-gray-500 font-medium">{label}</p>
+                <p className={`text-sm font-bold ${palette.text} truncate`}>{value}</p>
+                {subtext && <p className="text-[10px] text-gray-400 truncate">{subtext}</p>}
+            </div>
+            <div className={`${palette.badge} p-1.5 rounded-md shrink-0`}>
+                <Icon className={`h-4 w-4 ${palette.text}`} />
+            </div>
         </div>
-        <div className={`bg-${color}-100 p-1 rounded-md`}>
-            <Icon className={`h-4 w-4 text-${color}-600`} />
-        </div>
-    </div>
-);
+    );
+};
 
 const VendorPurchaseOrders = () => {
     const { user } = useAuth();
@@ -63,6 +84,7 @@ const VendorPurchaseOrders = () => {
     const [auditModalOpen, setAuditModalOpen] = useState(false);
     const [selectedPOForAudit, setSelectedPOForAudit] = useState(null);
     const [showRejectedPOs, setShowRejectedPOs] = useState(false);
+    const [poStatusFilter, setPoStatusFilter] = useState("all");
 
     const calculateTotalTax = (po) => {
         return (
@@ -73,10 +95,13 @@ const VendorPurchaseOrders = () => {
     };
 
     const formatDate = (date) => dayjs(date).format("DD-MMM-YYYY");
-    const getOpenAmount = (po) => Math.max(0, (po.totalAmount || 0) - (po.totalInvoicedAmount || 0));
+    const getOpenAmount = (po) => {
+        if (isPoClosed(po)) return 0;
+        return Math.max(0, (po.totalAmount || 0) - getPoInvoicedAmount(po));
+    };
     const getDerivedStatus = (po) => {
-        if (po.status === "CLOSED") return "CLOSED";
-        const invoiced = po.totalInvoicedAmount || 0;
+        if (isPoClosed(po)) return "CLOSED";
+        const invoiced = getPoInvoicedAmount(po);
         const total = po.totalAmount || 0;
         if (invoiced >= total && total > 0) return "FULLY_INVOICED";
         if (invoiced > 0) return "PARTIALLY_INVOICED";
@@ -126,10 +151,23 @@ const VendorPurchaseOrders = () => {
         }
     }, [user, vendorId, showRejectedPOs]);
 
-    const totalPOs = purchaseOrders.length;
-    const totalValue = purchaseOrders.reduce((sum, po) => sum + (po.totalAmount || 0), 0);
-    const pendingPOs = purchaseOrders.filter((po) => !["CLOSED", "FULLY_INVOICED"].includes(po.status)).length;
-    const completedPOs = purchaseOrders.filter((po) => po.status === "CLOSED").length;
+    const openPOsTotal = purchaseOrders.filter(isPoOpen).length;
+    const closedPOsTotal = purchaseOrders.filter(isPoClosed).length;
+    const filteredPurchaseOrders = purchaseOrders.filter((po) => {
+        if (poStatusFilter === "open") return isPoOpen(po);
+        if (poStatusFilter === "closed") return isPoClosed(po);
+        return true;
+    });
+    const totalPOs = filteredPurchaseOrders.length;
+    const totalValue = filteredPurchaseOrders.reduce((sum, po) => sum + (po.totalAmount || 0), 0);
+    const invoicedValue = filteredPurchaseOrders.reduce((sum, po) => sum + getPoInvoicedAmount(po), 0);
+    const paidValue = filteredPurchaseOrders.reduce((sum, po) => sum + getPoReceivedAmount(po), 0);
+    const remainingValue = filteredPurchaseOrders.reduce((sum, po) => sum + getOpenAmount(po), 0);
+    const pendingPaymentValue = filteredPurchaseOrders.reduce((sum, po) => sum + getPoPendingPayment(po), 0);
+    const pendingPOs = filteredPurchaseOrders.filter(isPoOpen).length;
+    const completedPOs = filteredPurchaseOrders.filter(isPoClosed).length;
+    const formatPoMoney = (amount) =>
+        `₹${Number(amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     const handleDelete = async (poId, e) => {
         e.stopPropagation();
@@ -255,7 +293,25 @@ const VendorPurchaseOrders = () => {
                                 </div>
                             </div>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2 items-center">
+                            <div className="inline-flex rounded-md border border-gray-300 bg-white overflow-hidden">
+                                {[
+                                    { key: "all", label: `All (${purchaseOrders.length})`, activeCls: "bg-slate-800 text-white" },
+                                    { key: "open", label: `Open (${openPOsTotal})`, activeCls: "bg-amber-600 text-white" },
+                                    { key: "closed", label: `Closed (${closedPOsTotal})`, activeCls: "bg-emerald-600 text-white" },
+                                ].map((btn) => (
+                                    <button
+                                        key={btn.key}
+                                        type="button"
+                                        onClick={() => setPoStatusFilter(btn.key)}
+                                        className={`px-3 py-2 text-xs font-semibold transition ${
+                                            poStatusFilter === btn.key ? btn.activeCls : "text-gray-600 hover:bg-gray-50"
+                                        }`}
+                                    >
+                                        {btn.label}
+                                    </button>
+                                ))}
+                            </div>
                             <button
                                 onClick={() => setShowRejectedPOs((prev) => !prev)}
                                 className={`inline-flex items-center justify-center px-3 py-2 border text-sm font-medium rounded-md transition ${
@@ -279,11 +335,12 @@ const VendorPurchaseOrders = () => {
                     </div>
                 </div>
                 <div className="bg-gray-50 border-t">
-                    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
                         <StatCard label="Total POs" value={totalPOs} icon={ShoppingCart} color="amber" />
-                        <StatCard label="Pending" value={pendingPOs} icon={Clock} color="amber" />
-                        <StatCard label="Total Value" value={totalValue.toFixed(2)} icon={Banknote} color="green" />
-                        <StatCard label="Completed" value={completedPOs} icon={CheckCircle} color="emerald" />
+                        <StatCard label="Open POs" value={pendingPOs} subtext="Pending full settlement" icon={Clock} color="amber" />
+                        <StatCard label="Total Value" value={formatPoMoney(totalValue)} subtext={`Inv: ${formatPoMoney(invoicedValue)} · Paid: ${formatPoMoney(paidValue)}`} icon={Banknote} color="green" />
+                        <StatCard label="Remaining Value" value={formatPoMoney(remainingValue)} subtext={`Unpaid: ${formatPoMoney(pendingPaymentValue)}`} icon={AlertCircle} color="rose" />
+                        <StatCard label="Closed POs" value={completedPOs} subtext="Fully paid & settled" icon={CheckCircle} color="emerald" />
                     </div>
                 </div>
             </div>
@@ -318,11 +375,18 @@ const VendorPurchaseOrders = () => {
                             </Link>
                         )}
                     </div>
+                ) : filteredPurchaseOrders.length === 0 ? (
+                    <div className="bg-white rounded-md border border-gray-200 p-8 text-center">
+                        <ShoppingCart className="h-10 w-10 text-gray-300 mx-auto mb-3" />
+                        <p className="text-sm font-medium text-gray-700 mb-1">No purchase orders match this filter</p>
+                        <button onClick={() => setPoStatusFilter("all")} className="px-3 py-1.5 bg-amber-50 text-amber-700 rounded-md hover:bg-amber-100 text-xs font-semibold">Show All POs</button>
+                    </div>
                 ) : (
                     <div className="space-y-3">
-                        {purchaseOrders.map((po) => {
+                        {filteredPurchaseOrders.map((po) => {
                             const openAmount = getOpenAmount(po);
-                            const showClosedPaidAmount = po.status === "CLOSED" && openAmount === 0;
+                            const showClosedPaidAmount = isPoClosed(po) && openAmount === 0 && getPoPendingPayment(po) <= 0.01;
+                            const invCounts = getPoInvoiceCounts(po);
                             return (
                                 <div key={po._id} className="bg-white border border-gray-200 rounded-md overflow-hidden">
                                     <div className="flex items-center justify-between p-3 cursor-pointer hover:bg-gray-50" onClick={() => toggleRowExpand(po._id)}>
@@ -344,20 +408,33 @@ const VendorPurchaseOrders = () => {
                                                     )}
                                                     <Eye className="h-3 w-3 text-blue-500 inline mr-1 cursor-pointer" onClick={(e) => { e.stopPropagation(); handleViewDetails(po); }} />
                                                 </div>
-                                                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-gray-600">
+                                                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-gray-600 items-center mt-0.5">
                                                     <span>PO Date: {formatDate(po.poDate)}</span>
                                                     <span>Due: {po.deliveryDate}</span>
                                                     <span>{po.items?.length || 0} item(s)</span>
+                                                    <span>Invoiced: <strong className="text-slate-800">{po.currency} {getPoInvoicedAmount(po).toFixed(2)}</strong></span>
+                                                    <span>Paid: <strong className="text-emerald-700">{po.currency} {getPoReceivedAmount(po).toFixed(2)}</strong></span>
+                                                    <Link
+                                                        to={buildPoInvoicesUrl(po)}
+                                                        onClick={(e) => e.stopPropagation()}
+                                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-semibold hover:bg-blue-100 transition"
+                                                    >
+                                                        Invoices: {invCounts.total} raised · {invCounts.pending} pending →
+                                                    </Link>
                                                 </div>
                                             </div>
                                         </div>
                                         <div className="flex items-center space-x-3">
-                                            <span className="text-sm font-bold text-gray-900">{po.currency} {(po.totalAmount || 0).toFixed(2)}</span>
-                                            {showClosedPaidAmount ? (
-                                                <span className="text-xs font-semibold text-gray-500 line-through">{po.currency} {(po.totalAmount || 0).toFixed(2)}</span>
-                                            ) : (
-                                                <span className="text-xs font-semibold text-red-600">Open: {po.currency} {openAmount.toFixed(2)} / {(po.totalAmount || 0).toFixed(2)}</span>
-                                            )}
+                                            <div className="text-right">
+                                                <div className="text-sm font-bold text-gray-900">{po.currency} {(po.totalAmount || 0).toFixed(2)}</div>
+                                                {showClosedPaidAmount ? (
+                                                    <span className="text-[11px] font-semibold text-emerald-700">Closed &amp; Fully Paid</span>
+                                                ) : (
+                                                    <div className="text-[11px] font-semibold text-red-600">
+                                                        To Invoice: {po.currency} {openAmount.toFixed(2)} · Unpaid: {po.currency} {getPoPendingPayment(po).toFixed(2)}
+                                                    </div>
+                                                )}
+                                            </div>
                                             {expandedRows[po._id] ? <ChevronUp className="h-5 w-5 text-gray-500" /> : <ChevronDown className="h-5 w-5 text-gray-500" />}
                                         </div>
                                     </div>
@@ -388,7 +465,10 @@ const VendorPurchaseOrders = () => {
                                                     <div className="grid grid-cols-2 gap-2">
                                                         <div><p className="text-[10px] text-gray-500">Taxable Value</p><p className="font-medium text-xs">{(po.totalTaxableValue || 0).toFixed(2)}</p></div>
                                                         <div><p className="text-[10px] text-gray-500">Total Tax</p><p className="font-medium text-xs">{calculateTotalTax(po)}</p></div>
-                                                        <div><p className="text-[10px] text-gray-500">Open Amount</p><p className="font-medium text-xs text-red-600">{po.currency} {openAmount.toFixed(2)} / {(po.totalAmount || 0).toFixed(2)}</p></div>
+                                                        <div><p className="text-[10px] text-gray-500">Invoiced Amount</p><p className="font-semibold text-xs text-blue-700">{po.currency} {getPoInvoicedAmount(po).toFixed(2)}</p></div>
+                                                        <div><p className="text-[10px] text-gray-500">Paid Amount</p><p className="font-semibold text-xs text-emerald-700">{po.currency} {getPoReceivedAmount(po).toFixed(2)}</p></div>
+                                                        <div><p className="text-[10px] text-gray-500">Open to Invoice</p><p className="font-medium text-xs text-red-600">{po.currency} {openAmount.toFixed(2)} / {(po.totalAmount || 0).toFixed(2)}</p></div>
+                                                        <div><p className="text-[10px] text-gray-500">Pending Payment</p><p className="font-semibold text-xs text-amber-700">{po.currency} {getPoPendingPayment(po).toFixed(2)}</p></div>
                                                         <div><p className="text-[10px] text-gray-500">Delivery Date</p><p className="font-medium text-xs">{formatDate(po.deliveryDate)}</p></div>
                                                     </div>
                                                 </div>
@@ -415,6 +495,48 @@ const VendorPurchaseOrders = () => {
                                                     )}
                                                 </div>
                                             </div>
+                                            {(() => {
+                                                const linkedInvs = Array.isArray(po.linkedInvoices) ? po.linkedInvoices : [];
+                                                return (
+                                                    <div className="mt-3 pt-3 border-t border-gray-100">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                                            <span className="text-[11px] font-semibold text-gray-700">
+                                                                Linked Invoices: {invCounts.total} raised ({invCounts.pending} pending payment)
+                                                            </span>
+                                                            <Link
+                                                                to={buildPoInvoicesUrl(po)}
+                                                                className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 underline"
+                                                            >
+                                                                View all invoices for this PO →
+                                                            </Link>
+                                                        </div>
+                                                        {linkedInvs.length > 0 && (
+                                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                                                {linkedInvs.map((inv) => {
+                                                                    const invRemaining = Number(inv.remainingAmount ?? Math.max(0, Number(inv.invoiceAmount || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0)));
+                                                                    return (
+                                                                        <Link
+                                                                            key={inv._id}
+                                                                            to={buildSingleInvoiceUrl(inv._id)}
+                                                                            className="flex items-center justify-between rounded border border-gray-200 bg-gray-50 px-2.5 py-1.5 hover:border-blue-300 hover:bg-blue-50/40 transition"
+                                                                        >
+                                                                            <div>
+                                                                                <p className="font-mono text-[11px] font-bold text-blue-700">{inv.invoiceNo}</p>
+                                                                                <p className="text-[10px] text-gray-500">
+                                                                                    Total: {po.currency} {Number(inv.invoiceAmount || 0).toFixed(2)} · Paid: {po.currency} {Number(inv.paidAmount || 0).toFixed(2)}
+                                                                                </p>
+                                                                            </div>
+                                                                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${invRemaining <= 0.01 ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>
+                                                                                {invRemaining <= 0.01 ? "PAID" : `Due ${invRemaining.toFixed(0)}`}
+                                                                            </span>
+                                                                        </Link>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })()}
                                             <div className="flex flex-wrap gap-1 mt-4 pt-4 border-t border-gray-200">
                                                 {po.approvalStatus === "Pending" ? (
                                                     <span className="text-[10px] text-gray-400 font-medium italic">

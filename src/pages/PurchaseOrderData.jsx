@@ -15,6 +15,15 @@ import ClientDetailsModal from "../components/ClientDetailsModal";
 import { motion, AnimatePresence } from "framer-motion";
 import { checkAuthorization } from "../utils/checkAuthorization";
 import PurchaseOrderApproval from "../components/PurchaseOrderApproval";
+import {
+  buildPoInvoicesUrl,
+  getPoInvoiceCounts,
+  getPoInvoicedAmount,
+  getPoReceivedAmount,
+  getPoRemainingToInvoice,
+  isPoClosed,
+  isPoOpen,
+} from "../utils/poStatusUtil";
 
 import {
   Search,
@@ -289,11 +298,7 @@ const ActivityBadge = ({ lastCreated }) => {
   return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">● Inactive</span>;
 };
 
-const getOpenAmount = (po) =>
-  Math.max(
-    0,
-    (po?.totalAmount || 0) - (po?.totalInvoicedAmount || 0),
-  );
+const getOpenAmount = (po) => getPoRemainingToInvoice(po);
 
 const getInvoiceState = (po) => {
   const totalAmount = Number(po?.totalAmount || 0);
@@ -364,6 +369,7 @@ const PurchaseOrderData = () => {
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState("receivable"); // "receivable" or "payable"
+  const [poStatusFilter, setPoStatusFilter] = useState("all"); // "all" | "open" | "closed"
   const [showRejectedPOs, setShowRejectedPOs] = useState(false);
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
 
@@ -467,14 +473,24 @@ const PurchaseOrderData = () => {
       : po.approvalStatus !== "Pending" && po.approvalStatus !== "Rejected";
   const receivablePOs = useMemo(() => purchaseOrders.filter(po => po.direction === "receivable" && isVisibleApprovalStatus(po)), [purchaseOrders, showRejectedPOs]);
   const payablePOs = useMemo(() => purchaseOrders.filter(po => po.direction === "payable" && isVisibleApprovalStatus(po)), [purchaseOrders, showRejectedPOs]);
-  const currentPOs = useMemo(() => viewMode === "receivable" ? receivablePOs : payablePOs, [viewMode, receivablePOs, payablePOs]);
+  const basePOs = useMemo(() => (viewMode === "receivable" ? receivablePOs : payablePOs), [viewMode, receivablePOs, payablePOs]);
+  const currentPOs = useMemo(() => {
+    if (poStatusFilter === "open") return basePOs.filter(isPoOpen);
+    if (poStatusFilter === "closed") return basePOs.filter(isPoClosed);
+    return basePOs;
+  }, [basePOs, poStatusFilter]);
   const pendingApprovalsCount = useMemo(() => purchaseOrders.filter(po => po.approvalStatus === "Pending").length, [purchaseOrders]);
 
-  // Stats derived from currentPOs
+  // Stats derived from currentPOs (PO remains Open until full payment is received)
   const totalPOs = currentPOs.length;
   const totalValue = currentPOs.reduce((s, po) => s + (po.totalAmount || 0), 0);
-  const pendingPOs = currentPOs.filter(po => !["CLOSED", "FULLY_INVOICED"].includes(po.status)).length;
-  const completedPOs = currentPOs.filter(po => po.status === "CLOSED").length;
+  const invoicedValue = currentPOs.reduce((s, po) => s + getPoInvoicedAmount(po), 0);
+  const receivedValue = currentPOs.reduce((s, po) => s + getPoReceivedAmount(po), 0);
+  const remainingValue = currentPOs.reduce((s, po) => s + getOpenAmount(po), 0);
+  const openPOsCount = basePOs.filter(isPoOpen).length;
+  const closedPOsCount = basePOs.filter(isPoClosed).length;
+  const pendingPOs = currentPOs.filter(isPoOpen).length;
+  const completedPOs = currentPOs.filter(isPoClosed).length;
 
   // Client stats (receivable)
   const clientStats = useMemo(() => {
@@ -487,21 +503,32 @@ const PurchaseOrderData = () => {
           totalPOs: 0,
           thisMonth: 0,
           totalValue: 0,
+          invoicedAmount: 0,
+          receivedAmount: 0,
+          invoiceCount: 0,
+          pendingInvoiceCount: 0,
           openAmount: 0,
           openPOs: 0,
           latestPO: null,
+          latestPOId: null,
           lastCreated: null,
         };
       }
+      const counts = getPoInvoiceCounts(po);
       stats[clientId].totalPOs += 1;
       stats[clientId].totalValue += po.totalAmount || 0;
+      stats[clientId].invoicedAmount += getPoInvoicedAmount(po);
+      stats[clientId].receivedAmount += getPoReceivedAmount(po);
+      stats[clientId].invoiceCount += counts.total;
+      stats[clientId].pendingInvoiceCount += counts.pending;
       stats[clientId].openAmount += getOpenAmount(po);
-      if (getOpenAmount(po) > 0) stats[clientId].openPOs += 1;
+      if (isPoOpen(po)) stats[clientId].openPOs += 1;
       const createdAt = dayjs(po.createdAt);
       if (createdAt.isSame(dayjs(), "month")) stats[clientId].thisMonth += 1;
       if (!stats[clientId].lastCreated || createdAt.isAfter(stats[clientId].lastCreated)) {
         stats[clientId].lastCreated = createdAt;
         stats[clientId].latestPO = po.poNumber;
+        stats[clientId].latestPOId = po._id;
       }
     });
     return stats;
@@ -518,21 +545,32 @@ const PurchaseOrderData = () => {
           totalPOs: 0,
           thisMonth: 0,
           totalValue: 0,
+          invoicedAmount: 0,
+          receivedAmount: 0,
+          invoiceCount: 0,
+          pendingInvoiceCount: 0,
           openAmount: 0,
           openPOs: 0,
           latestPO: null,
+          latestPOId: null,
           lastCreated: null,
         };
       }
+      const counts = getPoInvoiceCounts(po);
       stats[vendorId].totalPOs += 1;
       stats[vendorId].totalValue += po.totalAmount || 0;
+      stats[vendorId].invoicedAmount += getPoInvoicedAmount(po);
+      stats[vendorId].receivedAmount += getPoReceivedAmount(po);
+      stats[vendorId].invoiceCount += counts.total;
+      stats[vendorId].pendingInvoiceCount += counts.pending;
       stats[vendorId].openAmount += getOpenAmount(po);
-      if (getOpenAmount(po) > 0) stats[vendorId].openPOs += 1;
+      if (isPoOpen(po)) stats[vendorId].openPOs += 1;
       const createdAt = dayjs(po.createdAt);
       if (createdAt.isSame(dayjs(), "month")) stats[vendorId].thisMonth += 1;
       if (!stats[vendorId].lastCreated || createdAt.isAfter(stats[vendorId].lastCreated)) {
         stats[vendorId].lastCreated = createdAt;
         stats[vendorId].latestPO = po.poNumber;
+        stats[vendorId].latestPOId = po._id;
       }
     });
     return stats;
@@ -556,6 +594,10 @@ const PurchaseOrderData = () => {
   // Table rows based on viewMode
   const tableRows = useMemo(() => {
     let list = viewMode === "receivable" ? clients : vendors;
+    const statsMapForFilter = viewMode === "receivable" ? clientStats : vendorStats;
+    if (poStatusFilter !== "all") {
+      list = list.filter((item) => (statsMapForFilter[item._id]?.totalPOs || 0) > 0);
+    }
     
     if (debouncedSearchQuery) {
       const q = debouncedSearchQuery.toLowerCase();
@@ -610,7 +652,7 @@ const PurchaseOrderData = () => {
       return sort.dir === "asc" ? va - vb : vb - va;
     });
     return list;
-  }, [viewMode, clients, vendors, debouncedSearchQuery, clientStats, vendorStats, sort, currentPOs]);
+  }, [viewMode, clients, vendors, debouncedSearchQuery, clientStats, vendorStats, sort, currentPOs, poStatusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(tableRows.length / rowsPerPage));
   const safeP = Math.min(page, totalPages);
@@ -744,34 +786,58 @@ const PurchaseOrderData = () => {
       </div>
 
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        {/* Toggle Buttons */}
-        <div className="flex gap-2 border-b border-slate-200">
-          <button
-            onClick={() => setViewMode("receivable")}
-            className={`px-5 py-2.5 text-sm font-semibold rounded-t-lg transition-all flex items-center gap-2 ${viewMode === "receivable"
-              ? "bg-blue-600 text-white shadow-md"
-              : "bg-white text-slate-600 hover:bg-slate-50 border border-b-0 border-slate-200"
-              }`}
-          >
-            <User size={16} /> Receivable (Clients)
-          </button>
-          <button
-            onClick={() => setViewMode("payable")}
-            className={`px-5 py-2.5 text-sm font-semibold rounded-t-lg transition-all flex items-center gap-2 ${viewMode === "payable"
-              ? "bg-amber-600 text-white shadow-md"
-              : "bg-white text-slate-600 hover:bg-slate-50 border border-b-0 border-slate-200"
-              }`}
-          >
-            <Building2 size={16} /> Payable (Vendors)
-          </button>
+        {/* Toggle Buttons + Open/Closed Filter */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200">
+          <div className="flex gap-2">
+            <button
+              onClick={() => { setViewMode("receivable"); setPage(1); }}
+              className={`px-5 py-2.5 text-sm font-semibold rounded-t-lg transition-all flex items-center gap-2 ${viewMode === "receivable"
+                ? "bg-blue-600 text-white shadow-md"
+                : "bg-white text-slate-600 hover:bg-slate-50 border border-b-0 border-slate-200"
+                }`}
+            >
+              <User size={16} /> Receivable (Clients)
+            </button>
+            <button
+              onClick={() => { setViewMode("payable"); setPage(1); }}
+              className={`px-5 py-2.5 text-sm font-semibold rounded-t-lg transition-all flex items-center gap-2 ${viewMode === "payable"
+                ? "bg-amber-600 text-white shadow-md"
+                : "bg-white text-slate-600 hover:bg-slate-50 border border-b-0 border-slate-200"
+                }`}
+            >
+              <Building2 size={16} /> Payable (Vendors)
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 pb-2">
+            {[
+              { key: "all", label: `All POs (${basePOs.length})`, activeCls: "bg-slate-800 text-white border-slate-800" },
+              { key: "open", label: `Open POs (${openPOsCount})`, activeCls: "bg-amber-600 text-white border-amber-600" },
+              { key: "closed", label: `Closed POs (${closedPOsCount})`, activeCls: "bg-emerald-600 text-white border-emerald-600" },
+            ].map((btn) => (
+              <button
+                key={btn.key}
+                type="button"
+                onClick={() => { setPoStatusFilter(btn.key); setPage(1); }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
+                  poStatusFilter === btn.key
+                    ? `${btn.activeCls} shadow-sm`
+                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Stat Cards */}
         {isAdminOrSuperAdmin && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
             {[
               {
                 label: "Total POs", value: totalPOs, icon: ShoppingCart,
+                subtext: `${openPOsCount} open · ${closedPOsCount} closed`,
                 bg: viewMode === "receivable" ? "linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#60a5fa 100%)" : "linear-gradient(135deg,#78350f 0%,#d97706 55%,#fbbf24 100%)",
                 blob1: viewMode === "receivable" ? "#93c5fd" : "#fde68a",
                 blob2: viewMode === "receivable" ? "#bfdbfe" : "#fef3c7",
@@ -779,19 +845,29 @@ const PurchaseOrderData = () => {
                 streak: true,
               },
               {
-                label: "Pending", value: pendingPOs, icon: Clock,
+                label: "Open POs", value: pendingPOs, icon: Clock,
+                subtext: "Pending full payment",
                 bg: "linear-gradient(135deg,#92400e 0%,#d97706 55%,#fbbf24 100%)",
                 blob1: "#fde68a", blob2: "#fef3c7", shadow: "shadow-amber-500/25",
                 streak: false, ring: true,
               },
               {
-                label: "Total Value", value: "₹" + totalValue.toLocaleString("en-IN", { maximumFractionDigits: 0 }), icon: TrendingUp,
+                label: "Total Value", value: "₹" + totalValue.toLocaleString("en-IN", { maximumFractionDigits: 2 }), icon: TrendingUp,
+                subtext: `Inv: ₹${invoicedValue.toLocaleString("en-IN", { maximumFractionDigits: 0 })} · Recv: ₹${receivedValue.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`,
                 bg: "linear-gradient(135deg,#064e3b 0%,#059669 55%,#34d399 100%)",
                 blob1: "#6ee7b7", blob2: "#a7f3d0", shadow: "shadow-emerald-500/25",
                 streak: true,
               },
               {
-                label: "Completed", value: completedPOs, icon: CheckCircle,
+                label: "Remaining Value", value: "₹" + remainingValue.toLocaleString("en-IN", { maximumFractionDigits: 2 }), icon: Banknote,
+                subtext: "Total open across POs",
+                bg: "linear-gradient(135deg,#9f1239 0%,#e11d48 55%,#fb7185 100%)",
+                blob1: "#fda4af", blob2: "#ffe4e6", shadow: "shadow-rose-500/25",
+                streak: false, ring: true,
+              },
+              {
+                label: "Completed (Closed)", value: completedPOs, icon: CheckCircle,
+                subtext: "Paid & closed",
                 bg: "linear-gradient(135deg,#312e81 0%,#7c3aed 55%,#a78bfa 100%)",
                 blob1: "#c4b5fd", blob2: "#ddd6fe", shadow: "shadow-violet-500/25",
                 streak: false, ring: true,
@@ -814,12 +890,15 @@ const PurchaseOrderData = () => {
                   <div className="absolute top-2 right-2 w-14 h-14 rounded-full border-2 border-white/15" />
                   <div className="absolute top-5 right-5 w-7 h-7 rounded-full border border-white/10" />
                 </>}
-                <div className="relative z-10 flex items-start justify-between">
-                  <div>
+                <div className="relative z-10 flex items-start justify-between gap-2">
+                  <div className="min-w-0">
                     <p className="text-[10px] font-black uppercase tracking-widest mb-2 text-white/60">{card.label}</p>
-                    <p className="text-3xl font-black text-white leading-none">{card.value}</p>
+                    <p className="text-2xl font-black text-white leading-none truncate">{card.value}</p>
+                    {card.subtext && (
+                      <p className="mt-2 text-[10px] font-semibold text-white/75 truncate">{card.subtext}</p>
+                    )}
                   </div>
-                  <div className="p-2.5 bg-white/20 rounded-2xl border border-white/25 backdrop-blur-sm group-hover:scale-110 transition-transform shadow-lg">
+                  <div className="p-2.5 bg-white/20 rounded-2xl border border-white/25 backdrop-blur-sm group-hover:scale-110 transition-transform shadow-lg shrink-0">
                     <card.icon size={20} className="text-white" />
                   </div>
                 </div>
@@ -893,7 +972,7 @@ const PurchaseOrderData = () => {
                     <TH label="Total POs" sortKey="totalPOs" currentSort={sort} onSort={handleSort} icon={ShoppingCart} />
                     <TH label="This Month" sortKey="thisMonth" currentSort={sort} onSort={handleSort} icon={Calendar} />
                     <TH label="Total Value" sortKey="totalValue" currentSort={sort} onSort={handleSort} icon={Banknote} />
-                    <TH label="Latest PO" sortKey="latestPO" currentSort={sort} onSort={handleSort} icon={FileText} />
+                    <TH label="Invoices" sortKey="latestPO" currentSort={sort} onSort={handleSort} icon={FileText} />
                     <TH label="Last Created" sortKey="lastCreated" currentSort={sort} onSort={handleSort} icon={Clock} />
                     <TH label="Open Amount" sortKey="openAmount" currentSort={sort} onSort={handleSort} icon={AlertCircle} />
                     <th className="px-4 py-3 text-right text-[10px] font-bold text-slate-500 uppercase tracking-widest">Actions</th>
@@ -915,9 +994,14 @@ const PurchaseOrderData = () => {
                         totalPOs: 0,
                         thisMonth: 0,
                         totalValue: 0,
+                        invoicedAmount: 0,
+                        receivedAmount: 0,
+                        invoiceCount: 0,
+                        pendingInvoiceCount: 0,
                         openAmount: 0,
                         openPOs: 0,
                         latestPO: null,
+                        latestPOId: null,
                         lastCreated: null,
                       };
                       const hasPOs = stats.totalPOs > 0;
@@ -967,12 +1051,37 @@ const PurchaseOrderData = () => {
                             <span className={`font-bold text-sm ${stats.thisMonth > 0 ? "text-blue-600" : "text-slate-300"}`}>{stats.thisMonth || 0}</span>
                           </td>
                           <td className="px-4 py-3.5">
-                            <span className={`font-bold ${stats.totalValue > 0 ? "text-emerald-700" : "text-slate-300"}`}>
-                              {stats.totalValue > 0 ? "₹" + stats.totalValue.toLocaleString("en-IN", { maximumFractionDigits: 0 }) : "—"}
-                            </span>
+                            <div className="min-w-[130px]">
+                              <span className={`font-bold ${stats.totalValue > 0 ? "text-emerald-700" : "text-slate-300"}`}>
+                                {stats.totalValue > 0 ? "₹" + stats.totalValue.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}
+                              </span>
+                              {stats.totalValue > 0 && (
+                                <p className="text-[10px] text-slate-500 mt-0.5">
+                                  Inv: ₹{(stats.invoicedAmount || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })} · Recv: ₹{(stats.receivedAmount || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+                                </p>
+                              )}
+                            </div>
                           </td>
-                          <td className="px-4 py-3.5">
-                            <span className="text-blue-600 font-bold truncate max-w-[100px] block">{stats.latestPO || "—"}</span>
+                          <td className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
+                            {stats.invoiceCount > 0 ? (
+                              <div className="min-w-[115px]">
+                                <Link
+                                  to={
+                                    stats.totalPOs === 1 && stats.latestPOId
+                                      ? buildPoInvoicesUrl({ _id: stats.latestPOId, poNumber: stats.latestPO })
+                                      : `/invoice-data/viewall-invoices?clientName=${encodeURIComponent(name || "")}`
+                                  }
+                                  className="text-blue-600 hover:text-blue-800 hover:underline font-bold block"
+                                >
+                                  {stats.invoiceCount} raised →
+                                </Link>
+                                <p className={`text-[10px] font-semibold mt-0.5 ${stats.pendingInvoiceCount > 0 ? "text-amber-700" : "text-emerald-600"}`}>
+                                  {stats.pendingInvoiceCount} pending
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-slate-300">{stats.latestPO || "—"}</span>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 text-slate-500 whitespace-nowrap">
                             {stats.lastCreated ? dayjs(stats.lastCreated).format("DD MMM YYYY") : "—"}

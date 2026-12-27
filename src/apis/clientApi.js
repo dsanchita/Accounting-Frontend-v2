@@ -51,3 +51,11 @@ export const getClientsPaginatedApi = async (params, signal) => {
   });
   return data;
 };
+
+export const getClientFinancialSummaryApi = async (companyId, clientId = null, signal) => {
+  const { data } = await API.get(`/masterData/client/financial-summary/${companyId}`, {
+    params: clientId ? { clientId } : undefined,
+    signal,
+  });
+  return data;
+};

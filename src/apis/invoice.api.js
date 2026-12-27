@@ -82,7 +82,7 @@ const normalizePaymentMode = (paymentMode = "") => {
     cheque: "CHEQUE",
     card: "CREDIT_CARD",
     online: "DIGITAL_WALLET",
-    upi: "DIGITAL_WALLET",
+    upi: "UPI",
     other: "OTHER",
   };
 
@@ -239,18 +239,19 @@ export const recordInvoicePaymentApi = async ({
   amountPaid,
   tdsAmount,
   paymentDate,
+  postingDate,
   referenceNumber,
   remarks,
   paymentMode,
   bankLedgerId,
   expectedAmount,
   adjustmentSource,
+  proofFiles,
 }) => {
   const normalizedAmountPaid = Number(amountPaid || 0);
   const normalizedTdsAmount = Number(tdsAmount || 0);
   const normalizedExpectedAmount = Number(expectedAmount ?? normalizedAmountPaid);
-
-  const { data } = await API.post(`${INVOICE_ACCOUNTING_BASE}/${companyId}/record-payment`, {
+  const payload = {
     invoiceId,
     companyId,
     clientId,
@@ -262,9 +263,34 @@ export const recordInvoicePaymentApi = async ({
     paymentMode: normalizePaymentMode(paymentMode),
     bankLedgerId,
     paymentDate,
+    postingDate,
     reference: referenceNumber,
     notes: remarks,
-  });
+  };
+
+  const hasProofFiles = Array.isArray(proofFiles) && proofFiles.length > 0;
+  let requestBody = payload;
+  let requestConfig;
+
+  if (hasProofFiles) {
+    const formData = new FormData();
+    Object.entries(payload).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") {
+        formData.append(key, String(value));
+      }
+    });
+    proofFiles.forEach((file) => {
+      if (file) formData.append("proofFiles", file);
+    });
+    requestBody = formData;
+    requestConfig = { headers: { "Content-Type": "multipart/form-data" } };
+  }
+
+  const { data } = await API.post(
+    `${INVOICE_ACCOUNTING_BASE}/${companyId}/record-payment`,
+    requestBody,
+    requestConfig,
+  );
   return {
     payment: { data: data?.data?.payment || null },
     invoice: { data: data?.data?.invoice || null },
@@ -295,4 +321,12 @@ export const reverseInvoicePaymentApi = async ({ companyId, paymentId, invoiceId
     invoiceId,
   });
   return data;
+};
+
+export const getPaymentProofBlobApi = async ({ companyId, paymentId, filename }) => {
+  const response = await API.get(
+    `${INVOICE_ACCOUNTING_BASE}/${companyId}/payments/${paymentId}/proof/${encodeURIComponent(filename)}`,
+    { responseType: "blob" },
+  );
+  return response.data;
 };

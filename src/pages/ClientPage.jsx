@@ -3,11 +3,12 @@ import { CirclePlus, Users, CircleCheckBig, Search, Filter, SlidersHorizontal, R
 import ManageClientModal from "../modals/ManageClientModal";
 import { toast } from "react-toastify";
 import { useAuth } from "../contexts/AuthContext";
-import { getClientsPaginatedApi } from "../apis/clientApi";
+import { getClientsPaginatedApi, getClientFinancialSummaryApi } from "../apis/clientApi";
 import ClientComponent from "../components/ClientComponent";
 import LoadingComponent from "../components/LoadingComponent";
 import EmptyComponent from "../components/EmptyComponent";
 import ClientApprovalComponent from "../components/ClientApprovalComponent";
+import { formatPartyMoney } from "../components/PartyFinancialSummaryBar";
 import { checkAuthorization } from "../utils/checkAuthorization";
 import AuditLogSidebar from "../components/AuditLogSidebar";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -52,6 +53,18 @@ const clientData  = clientResponse?.data?.clients ?? [];
 const totalItems  = clientResponse?.data?.totalCount ?? 0;
 const totalPages  = Math.ceil(totalItems / LIMIT);
 const activeCount = clientData.filter((c) => c.isActive).length;
+const inactiveCount = clientData.filter((c) => !c.isActive).length;
+
+  const { data: financialResponse } = useQuery({
+    queryKey: ["client-financial-summary", company?._id],
+    queryFn: () => getClientFinancialSummaryApi(company._id),
+    enabled: !!company?._id,
+    staleTime: 1000 * 60 * 2,
+    refetchOnWindowFocus: false,
+  });
+
+  const clientSummariesById = financialResponse?.data?.summariesById || {};
+  const financialTotals = financialResponse?.data?.totals || {};
 
   const countries = useMemo(() => {
     const set = new Set();
@@ -70,8 +83,10 @@ const activeCount = clientData.filter((c) => c.isActive).length;
     setSelectedClient(null);
     toggleModal("editClient");
   };
-  const refreshClients = () =>
+  const refreshClients = () => {
     queryClient.invalidateQueries({ queryKey: ["clients", company?._id] });
+    queryClient.invalidateQueries({ queryKey: ["client-financial-summary", company?._id] });
+  };
   const handleClearFilters = () => {
     setSearchTerm(""); setStatusFilter("all"); setCountryFilter("all"); setPage(1);
   };
@@ -116,12 +131,13 @@ const activeCount = clientData.filter((c) => c.isActive).length;
 
           {/* Stat strip */}
           <div className="px-6 pb-5">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
               {[
-                { label: "Total Clients", value: totalItems,                                    g: "linear-gradient(135deg,#1e3a8a,#2563eb)", blob: "#93c5fd" },
-                { label: "Active",        value: activeCount,                                   g: "linear-gradient(135deg,#064e3b,#059669)", blob: "#6ee7b7" },
-                { label: "Inactive",      value: clientData.filter(c => !c.isActive).length,   g: "linear-gradient(135deg,#7f1d1d,#dc2626)", blob: "#fca5a5" },
-                { label: "This Page",     value: clientData.length,                             g: "linear-gradient(135deg,#312e81,#7c3aed)", blob: "#c4b5fd" },
+                { label: "Total Clients", value: totalItems, subtext: `Active: ${activeCount} · Inactive: ${inactiveCount}`, g: "linear-gradient(135deg,#1e3a8a,#2563eb)", blob: "#93c5fd" },
+                { label: "Total Earnings", value: formatPartyMoney(financialTotals.totalEarnings), subtext: `Excl. Tax: ${formatPartyMoney(financialTotals.netRevenueExclTax)}`, g: "linear-gradient(135deg,#064e3b,#059669)", blob: "#6ee7b7" },
+                { label: "Total Payment", value: formatPartyMoney(financialTotals.totalPayment), subtext: `${financialTotals.invoiceCount || 0} active invoice(s)`, g: "linear-gradient(135deg,#1e40af,#3b82f6)", blob: "#93c5fd" },
+                { label: "Pending Payment", value: formatPartyMoney(financialTotals.pendingPayment), subtext: financialTotals.overdueAmount > 0 ? `Overdue: ${formatPartyMoney(financialTotals.overdueAmount)}` : "Receivables due", g: "linear-gradient(135deg,#92400e,#d97706)", blob: "#fde68a" },
+                { label: "Open PO Value", value: formatPartyMoney(financialTotals.poRemainingValue), subtext: `Total POs: ${formatPartyMoney(financialTotals.poTotalValue)}`, g: "linear-gradient(135deg,#312e81,#7c3aed)", blob: "#c4b5fd" },
               ].map((s) => (
                 <div key={s.label} className="relative overflow-hidden rounded-2xl p-4 shadow-md group cursor-default"
                   style={{ background: s.g }}>
@@ -129,7 +145,8 @@ const activeCount = clientData.filter((c) => c.isActive).length;
                     style={{ background: `radial-gradient(ellipse,${s.blob},transparent)` }} />
                   <div className="absolute top-0 right-8 w-px h-full bg-white/15 rotate-12 scale-y-150" />
                   <p className="text-[9px] font-black text-white/60 uppercase tracking-widest mb-1 relative z-10">{s.label}</p>
-                  <p className="text-2xl font-black text-white leading-tight relative z-10">{s.value}</p>
+                  <p className="text-xl font-black text-white leading-tight relative z-10 truncate">{s.value}</p>
+                  {s.subtext && <p className="text-[10px] font-semibold text-white/75 mt-1 relative z-10 truncate">{s.subtext}</p>}
                   <div className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-white/20 to-transparent" />
                 </div>
               ))}
@@ -222,6 +239,7 @@ const activeCount = clientData.filter((c) => c.isActive).length;
               <ClientComponent
                 key={client._id}
                 client={client}
+                financialSummary={clientSummariesById[client._id]}
                 onEdit={handleEditClient}
               />
             ))}

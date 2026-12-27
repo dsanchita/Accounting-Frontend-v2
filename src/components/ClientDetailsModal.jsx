@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { getClientByIdApi } from "../apis/clientApi";
+import { getClientByIdApi, getClientFinancialSummaryApi } from "../apis/clientApi";
+import { useAuth } from "../contexts/AuthContext";
+import { PartyFinancialDetailsSection } from "./PartyFinancialSummaryBar";
 import {
   X,
   User,
@@ -38,10 +40,18 @@ const Section = ({ title, icon: Icon, children }) => (
   </div>
 );
 
-export default function ClientDetailsModal({ isOpen, onClose, clientId }) {
+export default function ClientDetailsModal({ isOpen, onClose, clientId, financialSummary = null }) {
+  const { user } = useAuth();
+  const companyId = localStorage.getItem("selectedCompanyId") || user?.company?._id;
   const [client, setClient] = useState(null);
+  const [summary, setSummary] = useState(financialSummary);
+  const [loadingSummary, setLoadingSummary] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    setSummary(financialSummary);
+  }, [financialSummary, clientId]);
 
   useEffect(() => {
     if (!isOpen || !clientId) return;
@@ -51,13 +61,24 @@ export default function ClientDetailsModal({ isOpen, onClose, clientId }) {
       try {
         const response = await getClientByIdApi(clientId);
         setClient(response.data);
+        if (!financialSummary && companyId) {
+          setLoadingSummary(true);
+          try {
+            const sumRes = await getClientFinancialSummaryApi(companyId, clientId);
+            setSummary(sumRes?.data?.summariesById?.[clientId] || null);
+          } catch {
+            // Non-blocking fallback
+          } finally {
+            setLoadingSummary(false);
+          }
+        }
       } catch (err) {
         setError("Failed to load client details");
       } finally {
         setLoading(false);
       }
     })();
-  }, [isOpen, clientId]);
+  }, [isOpen, clientId, companyId, financialSummary]);
 
   useEffect(() => {
     const handleEscape = (event) => event.key === "Escape" && onClose();
@@ -125,6 +146,14 @@ export default function ClientDetailsModal({ isOpen, onClose, clientId }) {
                   </div>
                 ))}
               </div>
+
+              <PartyFinancialDetailsSection
+                mode="client"
+                partyId={client._id}
+                summary={summary}
+                symbol={client.currencySymbol || "₹"}
+                loading={loadingSummary}
+              />
 
               <Section title="Contact Information" icon={User}>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

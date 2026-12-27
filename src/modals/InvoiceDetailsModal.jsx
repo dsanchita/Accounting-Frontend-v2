@@ -50,6 +50,7 @@ import {
   getInvoiceByIdApi,
   reverseInvoicePaymentApi,
 } from "../apis/invoice.api";
+import PaymentProofList from "../components/PaymentProofList";
 
 const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview" }) => {
   const { user } = useAuth();
@@ -776,10 +777,10 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                                 onClick={() => setShowPOModal(true)}
                                 className="text-xs font-semibold text-blue-700 underline underline-offset-2 disabled:text-slate-800 disabled:no-underline"
                               >
-                                {invoice.linkedPO?.poNumber || invoice.linkedPORef || "—"}
+                                {invoice.linkedPO?.poNumber || invoice.poNumber || invoice.linkedPORef || "—"}
                               </button>
                             </div>
-	                          <F label="PO Reference" value={invoice.linkedPO?.poreferencevalue || invoice.poreferencevalue} mono />
+	                          <F label="PO Reference" value={invoice.poreferencevalue || invoice.linkedPO?.poreferencevalue || invoice.linkedPO?.poNumber || invoice.poNumber || invoice.linkedPORef} mono />
 	                        </div>
 	                        <F label="Payment Terms" value={getPaymentTermsText(invoice.linkedPO?.paymentTerms || invoice.paymentTerms)} />
 	                        <F label="Shipping To"   value={invoice.shipTo?.name || "Same as billing"} />
@@ -975,10 +976,19 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                                     <span className="ml-2 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-red-100 text-red-600 border border-red-200">Reversed</span>
                                   )}
                                 </p>
-                                <div className="flex items-center gap-3 mt-0.5 text-[10px] text-slate-400">
-                                  <span>{formatDate(p.paymentDate)}</span>
+                                <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[10px] text-slate-400">
+                                  <span>Paid: {formatDate(p.paymentDate)}</span>
+                                  <span>· Posted: {formatDate(p.postingDate || p.createdAt || p.paymentDate)}</span>
                                   {p.paymentMode && <span>· {p.paymentMode}</span>}
                                   {p.referenceNumber && <span className="font-mono">· {p.referenceNumber}</span>}
+                                </div>
+                                <div className="mt-1">
+                                  <PaymentProofList
+                                    companyId={user?.company?._id}
+                                    paymentId={p._id}
+                                    proofDocuments={p.proofDocuments}
+                                    compact
+                                  />
                                 </div>
                               </div>
                             </div>
@@ -1176,7 +1186,8 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                                 </span>
                               </div>
                               <div className="mt-1 text-[10px] text-slate-500 flex flex-wrap gap-2">
-                                <span>{formatDate(payment.paymentDate)}</span>
+                                <span>Paid: {formatDate(payment.paymentDate)}</span>
+                                <span>· Posted: {formatDate(payment.postingDate || payment.createdAt || payment.paymentDate)}</span>
                                 {(payment.paymentJournal || payment.journalId) && (
                                   <button
                                     type="button"
@@ -1188,6 +1199,14 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                                   </button>
                                 )}
                                 {payment.referenceNumber && <span>Ref: {payment.referenceNumber}</span>}
+                              </div>
+                              <div className="mt-1">
+                                <PaymentProofList
+                                  companyId={user?.company?._id}
+                                  paymentId={payment._id}
+                                  proofDocuments={payment.proofDocuments}
+                                  compact
+                                />
                               </div>
                             </div>
                           ))}
@@ -1298,13 +1317,13 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                 <div className="rounded-xl border border-slate-200 p-3">
                   <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">TDS Collected</p>
                   <p className="mt-1 text-sm font-bold text-violet-700">
-                    {formatCurrency((invoice.payments || []).reduce((sum, payment) => sum + Number(payment.tdsAmount || payment.tdsAdjusted || 0), 0), invoice.currency)}
+                    {formatCurrency((invoice.payments || []).filter((payment) => !payment.isReversed).reduce((sum, payment) => sum + Number(payment.tdsAmount || payment.tdsAdjusted || 0), 0), invoice.currency)}
                   </p>
                 </div>
                 <div className="rounded-xl border border-slate-200 p-3">
                   <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Net Received</p>
                   <p className="mt-1 text-sm font-bold text-slate-900">
-                    {formatCurrency((invoice.payments || []).reduce((sum, payment) => sum + Number(payment.amountPaid || payment.receivedAmount || 0), 0), invoice.currency)}
+                    {formatCurrency((invoice.payments || []).filter((payment) => !payment.isReversed).reduce((sum, payment) => sum + Number(payment.amountPaid || payment.receivedAmount || 0), 0), invoice.currency)}
                   </p>
                 </div>
               </div>
@@ -1313,24 +1332,25 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                 <table className="min-w-full divide-y divide-slate-100 text-xs">
                   <thead className="bg-slate-50">
                     <tr>
-                      {["Payment Date", "Reference", "Received", "TDS Amount", "Settlement"].map((label) => (
+                      {["Payment Date", "Posting Date", "Reference", "Received", "TDS Amount", "Settlement"].map((label) => (
                         <th key={label} className="px-3 py-2 text-left font-semibold text-slate-500">{label}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {(invoice.payments || []).filter((payment) => getPaymentTdsAmount(payment) > 0).map((payment) => (
+                    {(invoice.payments || []).filter((payment) => !payment.isReversed && getPaymentTdsAmount(payment) > 0).map((payment) => (
                       <tr key={payment._id}>
                         <td className="px-3 py-2 text-slate-700">{formatDate(payment.paymentDate)}</td>
+                        <td className="px-3 py-2 text-slate-600">{formatDate(payment.postingDate || payment.createdAt || payment.paymentDate)}</td>
                         <td className="px-3 py-2 text-slate-700">{payment.reference || payment.referenceNumber || "—"}</td>
                         <td className="px-3 py-2 text-slate-900">{formatCurrency(payment.amountPaid || payment.receivedAmount || 0, invoice.currency)}</td>
                         <td className="px-3 py-2 text-violet-700">{formatCurrency(payment.tdsAmount || payment.tdsAdjusted || 0, invoice.currency)}</td>
                         <td className="px-3 py-2 text-slate-900">{formatCurrency(payment.grossAmount || (Number(payment.amountPaid || 0) + Number(payment.tdsAmount || payment.tdsAdjusted || 0)), invoice.currency)}</td>
                       </tr>
                     ))}
-                    {!((invoice.payments || []).filter((payment) => getPaymentTdsAmount(payment) > 0).length) && (
+                    {!((invoice.payments || []).filter((payment) => !payment.isReversed && getPaymentTdsAmount(payment) > 0).length) && (
                       <tr>
-                        <td colSpan={5} className="px-3 py-6 text-center text-slate-400">No TDS-adjusted payments recorded yet</td>
+                        <td colSpan={6} className="px-3 py-6 text-center text-slate-400">No TDS-adjusted payments recorded yet</td>
                       </tr>
                     )}
                   </tbody>
@@ -1359,6 +1379,7 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
             setPaymentReceiptModal(false);
             fetchInvoiceDetails();
           }}
+          onPaymentReversed={fetchInvoiceDetails}
           invoiceData={invoice}
         />
       )}
@@ -1391,8 +1412,12 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
 
             <div className="bg-slate-50 rounded-xl p-3 mb-6 space-y-2 border border-slate-200">
               <div className="flex justify-between text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                <span>Date</span>
+                <span>Payment Date</span>
                 <span className="text-slate-900">{paymentToReverse && formatDate(paymentToReverse.paymentDate)}</span>
+              </div>
+              <div className="flex justify-between text-[10px] text-slate-500 font-bold uppercase tracking-wider border-t border-slate-200 pt-2">
+                <span>Posting Date</span>
+                <span className="text-slate-900">{paymentToReverse && formatDate(paymentToReverse.postingDate || paymentToReverse.createdAt || paymentToReverse.paymentDate)}</span>
               </div>
               {paymentToReverse?.referenceNumber && (
                 <div className="flex justify-between text-[10px] text-slate-500 font-bold uppercase tracking-wider border-t border-slate-200 pt-2">

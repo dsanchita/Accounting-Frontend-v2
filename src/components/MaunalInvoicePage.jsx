@@ -1342,6 +1342,13 @@ const ManualInvoicePage = () => {
           dataToLoad.linkedPO?.poNumber ||
           dataToLoad.poNumber ||
           "",
+        poreferencevalue:
+          dataToLoad.poreferencevalue ||
+          dataToLoad.linkedPO?.poreferencevalue ||
+          dataToLoad.linkedPORef ||
+          dataToLoad.linkedPO?.poNumber ||
+          dataToLoad.poNumber ||
+          "",
         invoiceDate: safeDate(dataToLoad.invoiceDate),
         dueDate: safeDate(dataToLoad.dueDate),
         paymentDueDate: safeDate(dataToLoad.paymentDueDate),
@@ -2921,7 +2928,7 @@ const ManualInvoicePage = () => {
       currency: selectedPO.currency || "INR",
       paymentMode: paymentModeMap[selectedPO.paymentTerms] || "Bank-Transfer",
       paymentTerms: selectedPO.paymentTerms || "",
-      poreferencevalue: selectedPO.poreferencevalue || "",
+      poreferencevalue: selectedPO.poreferencevalue || selectedPO.poNumber || "",
       billTo: buildAddress(selectedPO.client || selectedPO.vendor),
       shipTo: buildAddress(selectedPO.deliverTo),
       items: derivedItems,

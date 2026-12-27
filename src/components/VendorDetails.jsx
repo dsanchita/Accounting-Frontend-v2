@@ -14,6 +14,7 @@ import {
   Clock,
 } from "lucide-react";
 import { ensureAddressArray, formatAddressText } from "../utils/masterLocationUtils";
+import { PartyFinancialDetailsSection } from "./PartyFinancialSummaryBar";
 
 const STATUS_META = {
   Pending: { icon: Clock, cls: "bg-amber-50 text-amber-700 border-amber-200" },
@@ -41,7 +42,7 @@ const Section = ({ title, icon: Icon, children }) => (
   </div>
 );
 
-export default function VendorDetails({ vendor, onClose }) {
+export default function VendorDetails({ vendor, financialSummary = null, onClose }) {
   const status = STATUS_META[vendor.status] || STATUS_META.Pending;
   const StatusIcon = status.icon;
   const addresses = ensureAddressArray(vendor.addresses, vendor);
@@ -86,6 +87,13 @@ export default function VendorDetails({ vendor, onClose }) {
               </div>
             ))}
           </div>
+
+          <PartyFinancialDetailsSection
+            mode="vendor"
+            partyId={vendor._id}
+            summary={financialSummary}
+            symbol={vendor.currencySymbol || "₹"}
+          />
 
           <Section title="Contact Information" icon={User}>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

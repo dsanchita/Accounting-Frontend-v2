@@ -9,6 +9,8 @@ import VendorForm from "../components/VendorForm";
 import VendorApprovalComponent from "../components/VendorApprovalComponent.jsx";
 import { useAuth } from "../contexts/AuthContext";
 import { API } from "../apis/api";
+import { getVendorFinancialSummaryApi } from "../apis/vendorApi";
+import { formatPartyMoney } from "../components/PartyFinancialSummaryBar";
 import { checkAuthorization } from "../utils/checkAuthorization.js";
 import AuditLogSidebar from "../components/AuditLogSidebar.jsx";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -48,6 +50,17 @@ export default function VendorPage() {
   const totalItems = vendorResponse?.totalCount ?? 0;
   const totalPages = vendorResponse?.totalPages  ?? 1;
 
+  const { data: vendorFinancialResponse } = useQuery({
+    queryKey: ["vendor-financial-summary", companyId],
+    queryFn: () => getVendorFinancialSummaryApi(companyId),
+    enabled: !!companyId,
+    staleTime: 1000 * 60 * 2,
+    refetchOnWindowFocus: false,
+  });
+
+  const vendorSummariesById = vendorFinancialResponse?.data?.summariesById || {};
+  const financialTotals = vendorFinancialResponse?.data?.totals || {};
+
   const filteredVendors = useMemo(() => {
     let list = vendors;
     if (statusFilter === "active")    list = list.filter((v) => v.isActive);
@@ -78,8 +91,10 @@ export default function VendorPage() {
   const inactiveCount    = vendors.filter((v) => !v.isActive).length;
   const hasActiveFilters = searchTerm || statusFilter !== "all";
 
-  const refreshVendors   = () =>
+  const refreshVendors   = () => {
     queryClient.invalidateQueries({ queryKey: ["vendors", companyId] });
+    queryClient.invalidateQueries({ queryKey: ["vendor-financial-summary", companyId] });
+  };
 
   const handleClearFilters = () => {
     setSearchTerm(""); setStatusFilter("all"); setPage(1);
@@ -90,24 +105,35 @@ export default function VendorPage() {
     {
       label: "Total Vendors",
       value: totalItems,
+      subtext: `Active: ${activeCount} · Inactive: ${inactiveCount}`,
       gradient: "linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#60a5fa 100%)",
       glow: "#93c5fd",
     },
     {
-      label: "Active",
-      value: activeCount,
+      label: "Total Expense",
+      value: formatPartyMoney(financialTotals.totalExpense),
+      subtext: `${financialTotals.poCount || 0} PO(s) · ${financialTotals.invoiceCount || 0} bill(s)`,
+      gradient: "linear-gradient(135deg,#334155 0%,#475569 55%,#94a3b8 100%)",
+      glow: "#cbd5e1",
+    },
+    {
+      label: "Total Payment",
+      value: formatPartyMoney(financialTotals.totalPayment),
+      subtext: "Paid to vendors",
       gradient: "linear-gradient(135deg,#064e3b 0%,#059669 55%,#34d399 100%)",
       glow: "#6ee7b7",
     },
     {
-      label: "Inactive",
-      value: inactiveCount,
-      gradient: "linear-gradient(135deg,#7f1d1d 0%,#dc2626 55%,#f87171 100%)",
-      glow: "#fca5a5",
+      label: "Pending Payment",
+      value: formatPartyMoney(financialTotals.pendingPayment),
+      subtext: "Payables due",
+      gradient: "linear-gradient(135deg,#92400e 0%,#d97706 55%,#fbbf24 100%)",
+      glow: "#fde68a",
     },
     {
-      label: "This Page",
-      value: vendors.length,
+      label: "Open PO Value",
+      value: formatPartyMoney(financialTotals.poRemainingValue),
+      subtext: `Total POs: ${formatPartyMoney(financialTotals.poTotalValue)}`,
       gradient: "linear-gradient(135deg,#312e81 0%,#7c3aed 55%,#a78bfa 100%)",
       glow: "#c4b5fd",
     },
@@ -178,14 +204,14 @@ export default function VendorPage() {
             </div>
 
             {/* ── Stat Cards — mirrors HomePage motion cards ── */}
-            <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="mt-5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
               {STATS.map((s, idx) => (
                 <motion.div
                   key={s.label}
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: idx * 0.08 }}
-                  className="relative overflow-hidden rounded-2xl p-5 shadow-xl group cursor-default"
+                  className="relative overflow-hidden rounded-2xl p-4 shadow-xl group cursor-default"
                   style={{ background: s.gradient }}
                 >
                   {/* Glow blob */}
@@ -202,9 +228,14 @@ export default function VendorPage() {
                     <p className="text-white/70 text-[10px] font-black uppercase tracking-widest mb-2">
                       {s.label}
                     </p>
-                    <p className="text-3xl font-black text-white leading-none">
+                    <p className="text-2xl font-black text-white leading-none truncate">
                       {s.value}
                     </p>
+                    {s.subtext && (
+                      <p className="mt-1.5 text-[10px] font-semibold text-white/75 truncate">
+                        {s.subtext}
+                      </p>
+                    )}
                   </div>
                   <div className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent" />
                 </motion.div>
@@ -331,6 +362,7 @@ export default function VendorPage() {
             {!loading && checkAuthorization(user, "VENDOR", "VIEW") && filteredVendors.length > 0 && (
               <VendorTable
                 vendors={filteredVendors}
+                summariesById={vendorSummariesById}
                 onEdit={(v) => {
                   setEditData(v);
                   setOpenForm(true);

@@ -1,16 +1,22 @@
 import React, { useState } from "react";
+import PaymentProofList from "../components/PaymentProofList";
+import { reverseInvoicePaymentApi } from "../apis/invoice.api";
 import dayjs from "dayjs";
-import { X, Calendar, CreditCard, Receipt, CheckCircle, Clock } from "lucide-react";
+import { X, Calendar, CreditCard, Receipt, CheckCircle, Clock, RotateCcw } from "lucide-react";
 import { toast } from "react-toastify";
 import { useAuth } from "../contexts/AuthContext";
 import { getJournalByIdApi } from "../apis/journalApi";
 import JournalDetailsModal from "./JournalDetailsModal";
 
-const PaymentHistoryModal = ({ open, onClose, invoice, paymentHistory = [] }) => {
+const PaymentHistoryModal = ({ open, onClose, invoice, paymentHistory = [], onPaymentReversed }) => {
   const { user } = useAuth();
   const [selectedJournal, setSelectedJournal] = useState(null);
   const [journalModalOpen, setJournalModalOpen] = useState(false);
+  const [reversedIds, setReversedIds] = useState([]);
+  const [reversingId, setReversingId] = useState(null);
   if (!open) return null;
+
+  const isPaymentReversed = (payment) => Boolean(payment?.isReversed || reversedIds.includes(payment?._id));
 
   const formatAmount = (amount) => {
     return new Intl.NumberFormat('en-IN', {
@@ -20,9 +26,35 @@ const PaymentHistoryModal = ({ open, onClose, invoice, paymentHistory = [] }) =>
   };
 
   const calculateTotals = () => {
-    const totalReceived = paymentHistory.reduce((sum, p) => sum + (p.originalAmount || p.settledAmount || p.receivedAmount || p.amountPaid || 0), 0);
-    const totalTDS = paymentHistory.reduce((sum, p) => sum + (p.tdsAdjusted || p.tdsAmount || 0), 0);
+    const activePayments = paymentHistory.filter((p) => !isPaymentReversed(p));
+    const totalReceived = activePayments.reduce((sum, p) => sum + (p.originalAmount || p.settledAmount || p.receivedAmount || p.amountPaid || 0), 0);
+    const totalTDS = activePayments.reduce((sum, p) => sum + (p.tdsAdjusted || p.tdsAmount || 0), 0);
     return { totalReceived, totalTDS };
+  };
+
+  const handleReversePayment = async (payment) => {
+    if (!payment?._id || !invoice?._id || !user?.company?._id) return;
+    if (!window.confirm(`Reverse this payment of ₹${formatAmount(payment.receivedAmount || payment.amountPaid || 0)}?`)) {
+      return;
+    }
+    setReversingId(payment._id);
+    try {
+      await reverseInvoicePaymentApi({
+        companyId: user.company._id,
+        paymentId: payment._id,
+        invoiceId: invoice._id,
+      });
+      setReversedIds((prev) => [...prev, payment._id]);
+      toast.success("Payment reversed and invoice balance updated");
+      if (onPaymentReversed) {
+        onPaymentReversed();
+      }
+    } catch (error) {
+      console.error("Failed to reverse payment:", error);
+      toast.error(error?.response?.data?.message || "Failed to reverse payment");
+    } finally {
+      setReversingId(null);
+    }
   };
 
   const totals = calculateTotals();
@@ -88,31 +120,37 @@ const PaymentHistoryModal = ({ open, onClose, invoice, paymentHistory = [] }) =>
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
                   <th className="px-4 py-3 text-left font-semibold text-gray-700">#</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Date</th>
+                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Payment / Posting Date</th>
                   <th className="px-4 py-3 text-left font-semibold text-gray-700">Mode</th>
                   <th className="px-4 py-3 text-left font-semibold text-gray-700">Reference</th>
                   <th className="px-4 py-3 text-right font-semibold text-gray-700">Amount</th>
                   <th className="px-4 py-3 text-right font-semibold text-gray-700">TDS</th>
+                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Proof</th>
                   <th className="px-4 py-3 text-left font-semibold text-gray-700">Journal</th>
                   <th className="px-4 py-3 text-center font-semibold text-gray-700">Status</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Remarks</th>
+                  <th className="px-4 py-3 text-center font-semibold text-gray-700">Action</th>
                 </tr>
               </thead>
               <tbody>
                 {paymentHistory.length === 0 ? (
                   <tr>
-                    <td colSpan="9" className="px-4 py-8 text-center text-gray-500">
+                    <td colSpan="10" className="px-4 py-8 text-center text-gray-500">
                       No payments recorded yet
                     </td>
                   </tr>
                 ) : (
-                  paymentHistory.map((payment, idx) => (
-                    <tr key={idx} className="border-b border-gray-100 hover:bg-gray-50">
+                  paymentHistory.map((payment, idx) => {
+                    const reversed = isPaymentReversed(payment);
+                    return (
+                    <tr key={payment._id || idx} className={`border-b border-gray-100 ${reversed ? "bg-red-50/50" : "hover:bg-gray-50"}`}>
                       <td className="px-4 py-3">{idx + 1}</td>
                       <td className="px-4 py-3">
-                        <div className="flex items-center">
-                          <Calendar className="h-4 w-4 mr-2 text-gray-400" />
-                          {dayjs(payment.paymentDate).format("DD MMM YYYY")}
+                        <div className="flex items-center font-medium text-gray-800">
+                          <Calendar className="h-3.5 w-3.5 mr-1.5 text-gray-400" />
+                          <span>Paid: {dayjs(payment.paymentDate).format("DD MMM YYYY")}</span>
+                        </div>
+                        <div className="text-[11px] text-gray-500 ml-5">
+                          Posted: {dayjs(payment.postingDate || payment.createdAt || payment.paymentDate).format("DD MMM YYYY")}
                         </div>
                       </td>
                       <td className="px-4 py-3">
@@ -123,7 +161,7 @@ const PaymentHistoryModal = ({ open, onClose, invoice, paymentHistory = [] }) =>
                       <td className="px-4 py-3 font-mono text-xs">
                         {payment.referenceNumber || '-'}
                       </td>
-                      <td className="px-4 py-3 text-right font-bold text-green-600">
+                      <td className={`px-4 py-3 text-right font-bold ${reversed ? "text-gray-400 line-through" : "text-green-600"}`}>
                         ₹{formatAmount(payment.receivedAmount || payment.amountPaid || 0)}
                         {(payment.originalAmount || payment.adjustmentAmount) && (
                           <div className="text-[10px] font-semibold text-amber-700">
@@ -131,8 +169,16 @@ const PaymentHistoryModal = ({ open, onClose, invoice, paymentHistory = [] }) =>
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right text-purple-600">
+                      <td className={`px-4 py-3 text-right ${reversed ? "text-gray-400 line-through" : "text-purple-600"}`}>
                         {(payment.tdsAdjusted || payment.tdsAmount) > 0 ? `₹${formatAmount(payment.tdsAdjusted || payment.tdsAmount)}` : '-'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <PaymentProofList
+                          companyId={user?.company?._id}
+                          paymentId={payment._id}
+                          proofDocuments={payment.proofDocuments}
+                          compact
+                        />
                       </td>
                       <td className="px-4 py-3 text-xs">
                         {payment.journalId ? (
@@ -148,37 +194,55 @@ const PaymentHistoryModal = ({ open, onClose, invoice, paymentHistory = [] }) =>
                         )}
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <span className={`px-2 py-1 rounded text-xs flex items-center justify-center gap-1 ${
-                          payment.status === 'posted' 
-                            ? 'bg-green-100 text-green-800'
-                            : 'bg-yellow-100 text-yellow-800'
+                        <span className={`px-2 py-1 rounded text-xs inline-flex items-center justify-center gap-1 ${
+                          reversed
+                            ? 'bg-red-100 text-red-700'
+                            : payment.status === 'posted'
+                              ? 'bg-green-100 text-green-800'
+                              : 'bg-yellow-100 text-yellow-800'
                         }`}>
-                          {payment.status === 'posted' ? (
+                          {reversed ? (
+                            <RotateCcw className="h-3 w-3" />
+                          ) : payment.status === 'posted' ? (
                             <CheckCircle className="h-3 w-3" />
                           ) : (
                             <Clock className="h-3 w-3" />
                           )}
-                          {payment.status || 'recorded'}
+                          {reversed ? 'reversed' : (payment.status || 'recorded')}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-xs text-gray-600 max-w-[200px] truncate">
-                        {payment.remarks || '-'}
+                      <td className="px-4 py-3 text-center">
+                        {reversed ? (
+                          <span className="text-[11px] text-gray-400 font-medium">Reversed</span>
+                        ) : payment._id ? (
+                          <button
+                            type="button"
+                            disabled={reversingId === payment._id}
+                            onClick={() => handleReversePayment(payment)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 bg-red-50 text-red-700 text-xs font-semibold hover:bg-red-100 disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            {reversingId === payment._id ? "..." : "Reverse"}
+                          </button>
+                        ) : (
+                          "-"
+                        )}
                       </td>
                     </tr>
-                  ))
+                  );})
                 )}
               </tbody>
               {paymentHistory.length > 0 && (
                 <tfoot className="bg-gray-50 font-semibold">
                   <tr>
-                    <td colSpan="4" className="px-4 py-3 text-right">Total:</td>
+                    <td colSpan="4" className="px-4 py-3 text-right">Total (Active):</td>
                     <td className="px-4 py-3 text-right text-green-700">
                       ₹{formatAmount(totals.totalReceived)}
                     </td>
                     <td className="px-4 py-3 text-right text-purple-700">
                       ₹{formatAmount(totals.totalTDS)}
                     </td>
-                    <td colSpan="3" className="px-4 py-3"></td>
+                    <td colSpan="4" className="px-4 py-3"></td>
                   </tr>
                 </tfoot>
               )}

@@ -3,6 +3,7 @@ import { Phone, MapPin, Edit, Mail, Eye } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
 import { checkAuthorization } from "../utils/checkAuthorization";
 import VendorDetails from "./VendorDetails";
+import { PartyFinancialSummaryBar } from "./PartyFinancialSummaryBar";
 import { ensureAddressArray, formatAddressText } from "../utils/masterLocationUtils";
 
 const COUNTRY_FLAG = {
@@ -21,7 +22,7 @@ const COUNTRY_FLAG = {
   Bhutan: "🇧🇹",
 };
 
-function VendorCard({ vendor, onEdit }) {
+function VendorCard({ vendor, financialSummary, onEdit }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const addresses = useMemo(() => ensureAddressArray(vendor.addresses, vendor), [vendor]);
@@ -118,19 +119,36 @@ function VendorCard({ vendor, onEdit }) {
               )}
             </div>
           </div>
+
+          <PartyFinancialSummaryBar
+            mode="vendor"
+            summary={financialSummary}
+            symbol={vendor.currencySymbol || "₹"}
+          />
         </div>
       </div>
 
-      {open && <VendorDetails vendor={vendor} onClose={() => setOpen(false)} />}
+      {open && (
+        <VendorDetails
+          vendor={vendor}
+          financialSummary={financialSummary}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }
 
-export default function VendorTable({ vendors, onEdit }) {
+export default function VendorTable({ vendors, summariesById = {}, onEdit }) {
   return (
     <div className="space-y-2">
       {vendors.map((vendor) => (
-        <VendorCard key={vendor._id} vendor={vendor} onEdit={onEdit} />
+        <VendorCard
+          key={vendor._id}
+          vendor={vendor}
+          financialSummary={summariesById[vendor._id]}
+          onEdit={onEdit}
+        />
       ))}
     </div>
   );

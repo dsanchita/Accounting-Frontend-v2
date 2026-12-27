@@ -29,6 +29,13 @@ import { motion, AnimatePresence } from "framer-motion";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import { useNavigate } from "react-router-dom";
 import { splitMonthlyPeriods, calculateMonthlyDistributionBreakdown } from "../utils/monthlyPeriodUtils";
+import {
+  getPoInvoicedAmount,
+  getPoReceivedAmount,
+  getPoPendingPayment,
+  getPoInvoiceCounts,
+  buildPoInvoicesUrl,
+} from "../utils/poStatusUtil";
 
 /* ── helpers ──────────────────────────────────────────── */
 const fmt = (d) => (d ? dayjs(d).format("DD MMM YYYY") : "—");
@@ -628,6 +635,21 @@ const PurchaseOrderDetailModal = ({ isOpen, onClose, purchaseOrderId }) => {
   const derivedTotalInvoicedAmount = activeOrderedInvoices.length > 0
     ? roundMoney(activeOrderedInvoices.reduce((sum, invoice) => sum + Number(invoice?.invoiceAmount || 0), 0))
     : Number(po?.totalInvoicedAmount || 0);
+  const derivedTotalReceivedAmount = activeOrderedInvoices.length > 0
+    ? roundMoney(activeOrderedInvoices.reduce((sum, invoice) => sum + Number(invoice?.paidAmount || 0), 0))
+    : getPoReceivedAmount(po || {});
+  const derivedPendingPaymentAmount = activeOrderedInvoices.length > 0
+    ? roundMoney(activeOrderedInvoices.reduce((sum, invoice) => sum + Math.max(0, Number(invoice?.remainingAmount ?? (Number(invoice?.invoiceAmount || 0) - Number(invoice?.paidAmount || 0) - Number(invoice?.tdsAmount || 0)))), 0))
+    : getPoPendingPayment(po || {});
+  const invoiceCounts = activeOrderedInvoices.length > 0
+    ? {
+        total: activeOrderedInvoices.length,
+        pending: activeOrderedInvoices.filter((inv) => {
+          const rem = Number(inv?.remainingAmount ?? Math.max(0, Number(inv?.invoiceAmount || 0) - Number(inv?.paidAmount || 0) - Number(inv?.tdsAmount || 0)));
+          return rem > 0.01 && String(inv?.status || "").toUpperCase() !== "PAID";
+        }).length,
+      }
+    : getPoInvoiceCounts(po || {});
   const openAmount = Math.max(
     0,
     (po?.totalAmount || 0) - derivedTotalInvoicedAmount,
@@ -941,20 +963,23 @@ const PurchaseOrderDetailModal = ({ isOpen, onClose, purchaseOrderId }) => {
                         blob: "#93c5fd",
                       },
                       {
-                        label: "Invoiced %",
-                        value: `${(derivedTotalInvoicedAmount / Math.max(po.totalAmount || 1, 1) * 100).toFixed(1)}%`,
+                        label: "Invoiced",
+                        value: fmtC(derivedTotalInvoicedAmount, currency),
+                        sub: `${(derivedTotalInvoicedAmount / Math.max(po.totalAmount || 1, 1) * 100).toFixed(1)}% of PO`,
+                        g: "linear-gradient(135deg,#0369a1,#0284c7)",
+                        blob: "#7dd3fc",
+                      },
+                      {
+                        label: po.direction === "payable" ? "Paid" : "Received",
+                        value: fmtC(derivedTotalReceivedAmount, currency),
+                        sub: `${(derivedTotalReceivedAmount / Math.max(po.totalAmount || 1, 1) * 100).toFixed(1)}% settled`,
                         g: "linear-gradient(135deg,#064e3b,#059669)",
                         blob: "#6ee7b7",
                       },
                       {
-                        label: "Reconciled %",
-                        value: `${Number(po.progress?.reconciledPct || ((po.totalReconciledAmount || 0) / Math.max(po.totalAmount || 1, 1)) * 100).toFixed(1)}%`,
-                        g: "linear-gradient(135deg,#0f766e,#14b8a6)",
-                        blob: "#99f6e4",
-                      },
-                      {
-                        label: "Open Amount",
-                        value: `${fmtC(openAmount, currency)} / ${fmtC(po.totalAmount, currency)}`,
+                        label: "Pending Payment",
+                        value: fmtC(derivedPendingPaymentAmount, currency),
+                        sub: `${invoiceCounts.total} inv · ${invoiceCounts.pending} pending`,
                         g: "linear-gradient(135deg,#7f1d1d,#dc2626)",
                         blob: "#fca5a5",
                       },
@@ -1133,29 +1158,44 @@ const PurchaseOrderDetailModal = ({ isOpen, onClose, purchaseOrderId }) => {
                           <p className="text-xl font-black text-blue-900 tabular-nums">{fmtC(po.totalAmount, currency)}</p>
                         </div>
 
-                        {/* Invoiced / paid breakdown — only when values exist */}
-                        {(derivedTotalInvoicedAmount > 0 || (po.totalPaidAmount || 0) > 0) && (
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
-                            {derivedTotalInvoicedAmount > 0 && (
-                              <div className="flex flex-col items-center px-3 py-2.5 rounded-xl border border-amber-100 bg-amber-50/80">
-                                <span className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-0.5 text-amber-700">Invoiced</span>
-                                <span className="text-sm font-black text-amber-700">{fmtC(derivedTotalInvoicedAmount, currency)}</span>
-                              </div>
-                            )}
-                            {(po.totalPaidAmount || 0) > 0 && (
-                              <div className="flex flex-col items-center px-3 py-2.5 rounded-xl border border-emerald-100 bg-emerald-50/80">
-                                <span className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-0.5 text-emerald-700">Paid</span>
-                                <span className="text-sm font-black text-emerald-700">{fmtC(po.totalPaidAmount, currency)}</span>
-                              </div>
-                            )}
-                            {(po.totalReconciledAmount || 0) > 0 && (
-                              <div className="flex flex-col items-center px-3 py-2.5 rounded-xl border border-teal-100 bg-teal-50/80">
-                                <span className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-0.5 text-teal-700">Reconciled</span>
-                                <span className="text-sm font-black text-teal-700">{fmtC(po.totalReconciledAmount, currency)}</span>
-                              </div>
-                            )}
+                        {/* Invoiced / Received / Pending breakdown + Invoices quick link */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                          <div className="flex flex-col items-center px-3 py-2.5 rounded-xl border border-blue-100 bg-blue-50/80">
+                            <span className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-0.5 text-blue-700">Invoiced</span>
+                            <span className="text-sm font-black text-blue-700">{fmtC(derivedTotalInvoicedAmount, currency)}</span>
                           </div>
-                        )}
+                          <div className="flex flex-col items-center px-3 py-2.5 rounded-xl border border-emerald-100 bg-emerald-50/80">
+                            <span className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-0.5 text-emerald-700">
+                              {po.direction === "payable" ? "Paid" : "Received"}
+                            </span>
+                            <span className="text-sm font-black text-emerald-700">{fmtC(derivedTotalReceivedAmount, currency)}</span>
+                          </div>
+                          <div className="flex flex-col items-center px-3 py-2.5 rounded-xl border border-amber-100 bg-amber-50/80">
+                            <span className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-0.5 text-amber-700">Pending Payment</span>
+                            <span className="text-sm font-black text-amber-700">{fmtC(derivedPendingPaymentAmount, currency)}</span>
+                          </div>
+                          <div className="flex flex-col items-center px-3 py-2.5 rounded-xl border border-rose-100 bg-rose-50/80">
+                            <span className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-0.5 text-rose-700">Open to Invoice</span>
+                            <span className="text-sm font-black text-rose-700">{fmtC(openAmount, currency)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
+                          <span className="text-xs font-bold text-slate-700">
+                            Invoices: <span className="text-blue-700">{invoiceCounts.total} raised</span> ·{" "}
+                            <span className="text-amber-700">{invoiceCounts.pending} pending payment</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigate(buildPoInvoicesUrl(po));
+                              onClose();
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-bold hover:bg-blue-700 transition"
+                          >
+                            View All Invoices for PO →
+                          </button>
+                        </div>
                       </div>
                     </Card>
                   )}
@@ -1726,6 +1766,21 @@ const PurchaseOrderDetailModal = ({ isOpen, onClose, purchaseOrderId }) => {
                     icon={Clock}
                     accent="linear-gradient(180deg,#2563eb,#60a5fa)"
                   >
+                    <div className="flex items-center justify-between mb-4 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2">
+                      <span className="text-[11px] font-bold text-slate-700">
+                        Invoices Linked: {invoiceCounts.total} raised ({invoiceCounts.pending} pending payment)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigate(buildPoInvoicesUrl(po));
+                          onClose();
+                        }}
+                        className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline"
+                      >
+                        View All Invoices for PO →
+                      </button>
+                    </div>
                     <div className="relative pl-8">
                       {/* vertical line */}
                       <div className="absolute left-3 top-2 bottom-2 w-0.5 bg-gradient-to-b from-blue-300 via-slate-200 to-transparent rounded-full" />

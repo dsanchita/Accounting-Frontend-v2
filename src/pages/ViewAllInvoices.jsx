@@ -13,6 +13,7 @@ import PreviousInvoicesComponent from "../components/PreviousInvoicesComponent";
 import InvoiceDetailsModal from "../modals/InvoiceDetailsModal";
 import PaymentReceiptModal from "../modals/PaymentReceiptModal";
 import PaymentHistoryModal from "../modals/PaymentHistoryModal";
+import PaymentProofList from "../components/PaymentProofList";
 import { getUsersApi } from "../apis/userApi";
 import {
   downloadInvoicePdfApi,
@@ -61,7 +62,19 @@ const ActionBtn = ({ onClick, icon: Icon, label, color = "slate", stopProp = tru
   return <button onClick={stopProp ? (e) => { e.stopPropagation(); if (!disabled) onClick?.(e); } : onClick} className={cls} disabled={disabled}><Icon size={11} />{label}</button>;
 };
 
-/* ─── info cell ───────────────────────────────────────── */
+/* ─── url filter parser & info cell ───────────────────── */
+const getInitialUrlFilters = () => {
+  const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
+  const initial = {};
+  const linkedPO = params.get("linkedPO");
+  const poNumber = params.get("poNumber");
+  const clientName = params.get("clientName");
+  if (linkedPO) initial.linkedPO = linkedPO;
+  if (poNumber) initial.poNumber = poNumber;
+  if (clientName) initial.clientName = clientName;
+  return initial;
+};
+
 const InfoCell = ({ label, value, mono = false, className = "" }) => (
   <div className={`bg-slate-50 rounded-xl p-3 border border-slate-100 ${className}`}>
     <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">{label}</p>
@@ -87,8 +100,8 @@ const ViewAllInvoices = () => {
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
   const [showRejectedInvoices, setShowRejectedInvoices] = useState(false);
   const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
-  const [advancedFilters, setAdvancedFilters] = useState({});
-  const [appliedFilters, setAppliedFilters] = useState({});
+  const [advancedFilters, setAdvancedFilters] = useState(() => getInitialUrlFilters());
+  const [appliedFilters, setAppliedFilters] = useState(() => getInitialUrlFilters());
   const [createLedgerModal, setCreateLedgerModal] = useState({ open: false, invoiceNo: null, invoiceData: null });
   const [createdByUsers, setCreatedByUsers] = useState([]);
   const invoiceOptions = [...new Set(allInvoices.map((i) => i.invoiceNo))];
@@ -108,6 +121,22 @@ const ViewAllInvoices = () => {
   const [autoOpenedInvoiceId, setAutoOpenedInvoiceId] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const linkedPO = params.get("linkedPO");
+    const poNumber = params.get("poNumber");
+    const clientName = params.get("clientName");
+    if (linkedPO || poNumber || clientName) {
+      const nextFilters = {
+        ...(linkedPO ? { linkedPO } : {}),
+        ...(poNumber ? { poNumber } : {}),
+        ...(clientName ? { clientName } : {}),
+      };
+      setAdvancedFilters(nextFilters);
+      setAppliedFilters(nextFilters);
+      setPagination((prev) => ({ ...prev, page: 1 }));
+    }
+  }, [location.search]);
 
   /* ── all original handlers preserved exactly ───────── */
   const handleViewAuditLog = (invoice, e) => {
@@ -421,6 +450,9 @@ const ViewAllInvoices = () => {
       setAdvancedFilters({}); setAppliedFilters({});
       setPagination((prev) => ({ ...prev, page: 1 }));
       setFilteredAllInvoices([]);
+      if (location.search) {
+        navigate(location.pathname, { replace: true });
+      }
       toast.success("Refreshed and cleared filters");
     } catch { toast.error("Failed to refresh"); }
   };
@@ -537,6 +569,8 @@ const ViewAllInvoices = () => {
           <div className="flex flex-wrap items-center gap-2 px-4 py-3 bg-blue-50 border border-blue-200 rounded-2xl">
             <span className="text-[10px] font-black text-blue-700 uppercase tracking-widest">Filtering by:</span>
             {appliedFilters.invoiceNo && <span className="flex items-center gap-1 text-[10px] font-bold bg-white border border-blue-200 text-blue-700 px-2.5 py-1 rounded-xl">Invoice: {appliedFilters.invoiceNo}</span>}
+            {appliedFilters.poNumber && <span className="flex items-center gap-1 text-[10px] font-bold bg-white border border-blue-200 text-blue-700 px-2.5 py-1 rounded-xl">PO: {appliedFilters.poNumber}</span>}
+            {!appliedFilters.poNumber && appliedFilters.linkedPO && <span className="flex items-center gap-1 text-[10px] font-bold bg-white border border-blue-200 text-blue-700 px-2.5 py-1 rounded-xl">Linked PO Filter</span>}
             {appliedFilters.clientName && <span className="flex items-center gap-1 text-[10px] font-bold bg-white border border-blue-200 text-blue-700 px-2.5 py-1 rounded-xl">Client: {appliedFilters.clientName}</span>}
             {appliedFilters.paymentStatus && <span className="flex items-center gap-1 text-[10px] font-bold bg-white border border-blue-200 text-blue-700 px-2.5 py-1 rounded-xl">Status: {appliedFilters.paymentStatus.replace("_", " ")}</span>}
             {appliedFilters.createdBy && <span className="flex items-center gap-1 text-[10px] font-bold bg-white border border-blue-200 text-blue-700 px-2.5 py-1 rounded-xl">Created by: {createdByUsers.find((u) => u._id === appliedFilters.createdBy)?.name || appliedFilters.createdBy}</span>}
@@ -674,6 +708,11 @@ const ViewAllInvoices = () => {
                               <div className="flex flex-wrap gap-3 text-[10px] text-slate-500 font-medium">
                                 <span className="flex items-center gap-1"><Calendar size={9} /> {formatDate(invoice.invoiceDate)}</span>
                                 <span className="flex items-center gap-1"><User size={9} /> <span className="truncate max-w-[120px]">{invoice.billTo?.name || "No client"}</span></span>
+                                {(invoice.linkedPO?.poNumber || invoice.poNumber || invoice.poreferencevalue) && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                                    PO: {invoice.linkedPO?.poNumber || invoice.poNumber || invoice.poreferencevalue}
+                                  </span>
+                                )}
                                 <span className="flex items-center gap-1"><Package size={9} /> {getItemSummary(invoice.items)}</span>
                                 <span className="flex items-center gap-1"><Banknote size={9} /> {paymentInfo.paymentCount > 0 ? `${paymentInfo.paymentCount} payment${paymentInfo.paymentCount > 1 ? "s" : ""}` : "No payments"}</span>
                                 {invoice.createdBy?.name && <span className="flex items-center gap-1"><User size={9} /> {invoice.createdBy.name}</span>}
@@ -781,6 +820,8 @@ const ViewAllInvoices = () => {
                                     <InfoCell label="Due Date" value={formatDate(invoice.dueDate)} />
                                     <InfoCell label="Payment Terms" value={invoice.paymentTerms || "Net 30 Days"} />
                                     <InfoCell label="Currency" value={invoice.currency || "INR"} />
+                                    <InfoCell label="PO Number" value={invoice.linkedPO?.poNumber || invoice.poNumber || "—"} mono />
+                                    <InfoCell label="PO Reference" value={invoice.poreferencevalue || invoice.linkedPO?.poreferencevalue || invoice.linkedPO?.poNumber || invoice.poNumber || "—"} mono />
                                   </div>
                                 </div>
 
@@ -900,23 +941,34 @@ const ViewAllInvoices = () => {
                                     <table className="w-full text-xs">
                                       <thead>
                                         <tr style={{ background: "linear-gradient(90deg,#f1f5f9,#fef9c3)" }}>
-                                          {["Date", "Mode", "Reference", "Amount", "TDS", "Status"].map((h, idx) => (
-                                            <th key={h} className={`px-4 py-2.5 text-[10px] font-black text-slate-500 uppercase tracking-widest ${idx > 2 ? "text-right" : "text-left"}`}>{h}</th>
+                                          {["Payment / Posting Date", "Mode", "Reference", "Proof", "Amount", "TDS", "Status"].map((h, idx) => (
+                                            <th key={h} className={`px-4 py-2.5 text-[10px] font-black text-slate-500 uppercase tracking-widest ${idx >= 4 ? "text-right" : "text-left"}`}>{h}</th>
                                           ))}
                                         </tr>
                                       </thead>
                                       <tbody className="divide-y divide-slate-50">
                                         {[...invoice.payments].sort((a, b) => new Date(b.paymentDate) - new Date(a.paymentDate)).slice(0, 3)
                                           .map((payment, idx) => (
-                                            <tr key={payment._id || idx} className="hover:bg-slate-50/80 transition-colors">
-                                              <td className="px-4 py-3 font-bold text-slate-700">{formatDate(payment.paymentDate)}</td>
+                                            <tr key={payment._id || idx} className={`transition-colors ${payment.isReversed ? "bg-red-50/40" : "hover:bg-slate-50/80"}`}>
+                                              <td className="px-4 py-3">
+                                                <div className="font-bold text-slate-700">{formatDate(payment.paymentDate)}</div>
+                                                <div className="text-[10px] text-slate-400">Posted: {formatDate(payment.postingDate || payment.createdAt || payment.paymentDate)}</div>
+                                              </td>
                                               <td className="px-4 py-3 text-slate-600">{payment.paymentMode || "—"}</td>
                                               <td className="px-4 py-3 font-mono text-slate-600">{payment.referenceNumber || "—"}</td>
-                                              <td className="px-4 py-3 text-right font-black text-emerald-700 tabular-nums">{formatAmount(getPaymentReceivedAmount(payment))}</td>
-                                              <td className="px-4 py-3 text-right font-bold text-violet-600 tabular-nums">{getPaymentTdsAmount(payment) > 0 ? formatAmount(getPaymentTdsAmount(payment)) : "—"}</td>
+                                              <td className="px-4 py-3">
+                                                <PaymentProofList
+                                                  companyId={user?.company?._id}
+                                                  paymentId={payment._id}
+                                                  proofDocuments={payment.proofDocuments}
+                                                  compact
+                                                />
+                                              </td>
+                                              <td className={`px-4 py-3 text-right font-black tabular-nums ${payment.isReversed ? "text-slate-400 line-through" : "text-emerald-700"}`}>{formatAmount(getPaymentReceivedAmount(payment))}</td>
+                                              <td className={`px-4 py-3 text-right font-bold tabular-nums ${payment.isReversed ? "text-slate-400 line-through" : "text-violet-600"}`}>{getPaymentTdsAmount(payment) > 0 ? formatAmount(getPaymentTdsAmount(payment)) : "—"}</td>
                                               <td className="px-4 py-3 text-right">
-                                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${payment.status === "posted" ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"}`}>
-                                                  {payment.status || "recorded"}
+                                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${payment.isReversed ? "bg-red-100 text-red-700 border-red-200" : payment.status === "posted" ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"}`}>
+                                                  {payment.isReversed ? "reversed" : (payment.status || "recorded")}
                                                 </span>
                                               </td>
                                             </tr>
@@ -1054,10 +1106,22 @@ const ViewAllInvoices = () => {
         defaultTab={new URLSearchParams(location.search).get("tab") || "overview"}
       />
       {paymentModal.open && (
-        <PaymentReceiptModal open={paymentModal.open} onClose={() => setPaymentModal({ open: false, invoiceData: null })} onSuccess={handlePaymentRecorded} invoiceData={paymentModal.invoiceData} />
+        <PaymentReceiptModal
+          open={paymentModal.open}
+          onClose={() => setPaymentModal({ open: false, invoiceData: null })}
+          onSuccess={handlePaymentRecorded}
+          onPaymentReversed={fetchInvoices}
+          invoiceData={paymentModal.invoiceData}
+        />
       )}
       {paymentHistoryModal && selectedInvoice && (
-        <PaymentHistoryModal open={paymentHistoryModal} onClose={() => { setPaymentHistoryModal(false); setSelectedInvoice(null); }} invoice={selectedInvoice} paymentHistory={selectedInvoice.payments || []} />
+        <PaymentHistoryModal
+          open={paymentHistoryModal}
+          onClose={() => { setPaymentHistoryModal(false); setSelectedInvoice(null); }}
+          invoice={selectedInvoice}
+          paymentHistory={selectedInvoice.payments || []}
+          onPaymentReversed={fetchInvoices}
+        />
       )}
       {tdsDetailsModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
