@@ -49,8 +49,10 @@ import {
   downloadInvoiceWordApi,
   getInvoiceByIdApi,
   reverseInvoicePaymentApi,
+  requestInvoiceReversalApi,
 } from "../apis/invoice.api";
 import PaymentProofList from "../components/PaymentProofList";
+import ConfirmActionModal from "./ConfirmActionModal";
 
 const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview" }) => {
   const { user } = useAuth();
@@ -69,6 +71,8 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
   const [showReverseConfirm, setShowReverseConfirm] = useState(false);
   const [paymentToReverse, setPaymentToReverse] = useState(null);
   const [showSalesJournalReverseConfirm, setShowSalesJournalReverseConfirm] = useState(false);
+  const [showInvoiceReversalModal, setShowInvoiceReversalModal] = useState(false);
+  const [requestingReversal, setRequestingReversal] = useState(false);
 
   // Fetch invoice details
   useEffect(() => {
@@ -144,6 +148,33 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
   const handleReverseClick = (payment) => {
     setPaymentToReverse(payment);
     setShowReverseConfirm(true);
+  };
+
+  const handleOpenInvoiceReversal = () => {
+    if (!invoice) return;
+    const payments = invoice.payments || invoice.paymentIds || [];
+    const hasActivePayments = payments.some((p) => !p.isReversed) || Number(invoice.paidAmount || 0) > 0.01;
+    if (hasActivePayments) {
+      toast.error("Please reverse all recorded payments on this invoice before requesting invoice reversal.");
+      return;
+    }
+    setShowInvoiceReversalModal(true);
+  };
+
+  const handleConfirmInvoiceReversalRequest = async (reason) => {
+    if (!invoice?._id) return;
+    try {
+      setRequestingReversal(true);
+      await requestInvoiceReversalApi(invoice._id, reason);
+      toast.success("Invoice reversal request submitted for approval");
+      setShowInvoiceReversalModal(false);
+      await fetchInvoiceDetails();
+    } catch (err) {
+      console.error("Error requesting invoice reversal:", err);
+      toast.error(err?.response?.data?.message || "Failed to request invoice reversal");
+    } finally {
+      setRequestingReversal(false);
+    }
   };
 
   const handleConfirmReverse = async () => {
@@ -622,16 +653,27 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                       {invoice?.invoiceNo ? `Invoice  ${invoice.invoiceNo}` : "Invoice Details"}
                     </h2>
                     {invoice && getInvoiceStatusBadge(invoice)}
-                    {invoice && (
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
-                        paymentInfo.paymentStatus === "fully_paid" ? "bg-emerald-100 text-emerald-700 border-emerald-200"
-                        : paymentInfo.paymentStatus === "partially_paid" ? "bg-amber-100 text-amber-700 border-amber-200"
-                        : "bg-red-100 text-red-700 border-red-200"
-                      }`}>
-                        {paymentInfo.paymentStatus === "fully_paid" ? "Fully Paid"
-                          : paymentInfo.paymentStatus === "partially_paid" ? "Partial"
-                          : "Unpaid"}
+                    {invoice && (invoice.isReversed || invoice.status === "REVERSED") ? (
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-rose-100 text-rose-700 border-rose-200">
+                        Reversed
                       </span>
+                    ) : invoice && (
+                      <>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                          paymentInfo.paymentStatus === "fully_paid" ? "bg-emerald-100 text-emerald-700 border-emerald-200"
+                          : paymentInfo.paymentStatus === "partially_paid" ? "bg-amber-100 text-amber-700 border-amber-200"
+                          : "bg-red-100 text-red-700 border-red-200"
+                        }`}>
+                          {paymentInfo.paymentStatus === "fully_paid" ? "Fully Paid"
+                            : paymentInfo.paymentStatus === "partially_paid" ? "Partial"
+                            : "Unpaid"}
+                        </span>
+                        {invoice.reversalRequest?.status === "Pending" && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-amber-100 text-amber-800 border-amber-300">
+                            Reversal Pending Approval
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                   {invoice && (
@@ -643,6 +685,16 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                 <button onClick={handleCopyInvoiceNo} className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-all" title="Copy Invoice No"><Copy size={14} /></button>
                 {isApprovedInvoice && (
                   <>
+                    {!invoice.isReversed && invoice.status !== "REVERSED" && invoice.reversalRequest?.status !== "Pending" && (
+                      <button
+                        type="button"
+                        onClick={handleOpenInvoiceReversal}
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-500/85 hover:bg-rose-600 text-white transition-all text-[11px] font-bold flex items-center gap-1"
+                        title="Request Invoice Reversal"
+                      >
+                        <RotateCcw size={12} /> Reverse Invoice
+                      </button>
+                    )}
                     <button onClick={handlePrint}         className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-all" title="Print"><Printer size={14} /></button>
                     <button onClick={handleDownloadPDF}   className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-all" title="Download PDF"><Download size={14} /></button>
                   </>
@@ -672,6 +724,38 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
                 >
                   <Edit size={12} /> Edit &amp; Resubmit
                 </button>
+              </div>
+            )}
+
+            {(invoice?.isReversed || invoice?.status === "REVERSED") && (
+              <div className="px-6 py-3 bg-rose-50 border-b border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <span className="font-black px-2 py-0.5 bg-rose-100 border border-rose-200 rounded-md text-[10px] uppercase tracking-wider">
+                    Invoice Reversed
+                  </span>
+                  {invoice.reversalRequest?.reason && (
+                    <span className="font-medium text-slate-700">Reason: {invoice.reversalRequest.reason}</span>
+                  )}
+                </div>
+                {invoice.reversalJournalId && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenJournal(invoice.reversalJournalId?._id || invoice.reversalJournalId)}
+                    className="text-[11px] font-bold text-rose-700 underline hover:text-rose-900"
+                  >
+                    View Reversal Journal →
+                  </button>
+                )}
+              </div>
+            )}
+            {!invoice?.isReversed && invoice?.reversalRequest?.status === "Pending" && (
+              <div className="px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs flex items-center gap-2">
+                <span className="font-black px-2 py-0.5 bg-amber-100 border border-amber-200 rounded-md text-[10px] uppercase tracking-wider">
+                  Reversal Pending Approval
+                </span>
+                {invoice.reversalRequest?.reason && (
+                  <span>Reason: <strong>{invoice.reversalRequest.reason}</strong></span>
+                )}
               </div>
             )}
 
@@ -1490,6 +1574,25 @@ const InvoiceDetailModal = ({ isOpen, onClose, invoiceId, defaultTab = "overview
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        open={showInvoiceReversalModal}
+        onClose={() => !requestingReversal && setShowInvoiceReversalModal(false)}
+        onConfirm={handleConfirmInvoiceReversalRequest}
+        loading={requestingReversal}
+        tone="danger"
+        title="Request Invoice Reversal?"
+        message="This request will go to Approval. Once approved, the sales journal will be reversed and the linked PO can be edited."
+        details={[
+          { label: "Invoice No", value: invoice?.invoiceNo || "—" },
+          { label: "Linked PO", value: invoice?.linkedPO?.poNumber || invoice?.poNumber || "Unlinked" },
+          { label: "Amount", value: formatCurrency(invoice?.invoiceAmount || invoice?.amountDue || 0, currency) },
+        ]}
+        confirmLabel="Submit Reversal Request"
+        requireReason
+        reasonLabel="Reversal Reason"
+        reasonPlaceholder="e.g., Linked PO needs correction..."
+      />
     </div>
     </>
   );

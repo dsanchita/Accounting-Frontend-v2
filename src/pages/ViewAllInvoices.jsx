@@ -14,6 +14,7 @@ import InvoiceDetailsModal from "../modals/InvoiceDetailsModal";
 import PaymentReceiptModal from "../modals/PaymentReceiptModal";
 import PaymentHistoryModal from "../modals/PaymentHistoryModal";
 import PaymentProofList from "../components/PaymentProofList";
+import ConfirmActionModal from "../modals/ConfirmActionModal";
 import { getUsersApi } from "../apis/userApi";
 import {
   downloadInvoicePdfApi,
@@ -21,10 +22,11 @@ import {
   getInvoiceByIdApi,
   getInvoicesApi,
   getInvoiceTdsReportApi,
+  requestInvoiceReversalApi,
 } from "../apis/invoice.api";
 import {
   Plus, RefreshCw, FileText, AlertCircle, ChevronDown, ChevronUp,
-  Receipt, Calendar, User, Package, Banknote, Filter, Edit,
+  Receipt, Calendar, User, Package, Banknote, Filter, Edit, RotateCcw,
   CreditCard, CircleCheckBig, History, CheckCircle2, Clock,
   AlertTriangle, BookOpen, Percent, Download, Mail, CheckCircle,
   SlidersHorizontal, X, TrendingUp, Layers,
@@ -118,6 +120,8 @@ const ViewAllInvoices = () => {
   const [auditLogCounts, setAuditLogCounts] = useState({});
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [selectedInvoiceForDetail, setSelectedInvoiceForDetail] = useState(null);
+  const [reversalModal, setReversalModal] = useState({ open: false, invoice: null });
+  const [reversalLoading, setReversalLoading] = useState(false);
   const [autoOpenedInvoiceId, setAutoOpenedInvoiceId] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -424,8 +428,10 @@ const ViewAllInvoices = () => {
   };
   const handleLedgerCreated = () => { toast.success("Journal posted successfully!"); fetchInvoices(); setCreateLedgerModal({ open: false, invoiceNo: null, invoiceData: null }); };
   const getInvoiceSummary = () => {
-    const f = filteredAllInvoices;
-    if (!f.length) return { totalAmount: 0, totalPendingAmount: 0, totalReceivedAmount: 0, pendingInvoices: 0, overdueInvoices: 0, totalInvoices: 0, totalTDS: 0 };
+    const f = filteredAllInvoices.filter(
+      (inv) => !inv.isReversed && String(inv.status || "").toUpperCase() !== "REVERSED"
+    );
+    if (!f.length) return { totalAmount: 0, totalPendingAmount: 0, totalReceivedAmount: 0, pendingInvoices: 0, overdueInvoices: 0, totalInvoices: filteredAllInvoices.length, totalTDS: 0 };
     let totalPendingAmount = 0, totalReceivedAmount = 0;
     f.forEach((inv) => { const pi = calculatePaymentInfo(inv); totalPendingAmount += pi.pendingAmount; totalReceivedAmount += pi.totalReceived; });
     return {
@@ -433,17 +439,50 @@ const ViewAllInvoices = () => {
       totalPendingAmount, totalReceivedAmount,
       pendingInvoices: f.filter((inv) => { const pi = calculatePaymentInfo(inv); return pi.pendingAmount > 0 && ["active", "inprogress"].includes(inv.status) && dayjs(inv.dueDate).isAfter(dayjs()); }).length,
       overdueInvoices: f.filter((inv) => { const pi = calculatePaymentInfo(inv); return pi.pendingAmount > 0 && ["active", "inprogress"].includes(inv.status) && dayjs(inv.dueDate).isBefore(dayjs()); }).length,
-      totalInvoices: f.length,
+      totalInvoices: filteredAllInvoices.length,
       totalTDS: tdsDetailRows.reduce((s, row) => s + row.tdsAmount, 0),
     };
   };
   const summary = getInvoiceSummary();
   const handleRecordPayment = (invoice, e) => {
     e.stopPropagation();
+    if (invoice.isReversed || String(invoice.status || "").toUpperCase() === "REVERSED") {
+      toast.error("Cannot record payment on a reversed invoice");
+      return;
+    }
+    if (invoice.reversalRequest?.status === "Pending") {
+      toast.error("Cannot record payment while invoice reversal approval is pending");
+      return;
+    }
     if (!invoice.salesJournalId) { toast.error("Please post the sales journal first before recording payments"); return; }
     const pi = calculatePaymentInfo(invoice);
     if (pi.pendingAmount <= 0) { toast.info("This invoice is already fully paid"); return; }
     setPaymentModal({ open: true, invoiceData: invoice });
+  };
+  const handleRequestReversalClick = (invoice, e) => {
+    e.stopPropagation();
+    const hasActivePayments =
+      (invoice.payments || []).some((p) => !p.isReversed) || Number(invoice.paidAmount || 0) > 0.01;
+    if (hasActivePayments) {
+      toast.error("Please reverse all recorded payments on this invoice before requesting invoice reversal.");
+      return;
+    }
+    setReversalModal({ open: true, invoice });
+  };
+  const handleConfirmReversalRequest = async (reason) => {
+    if (!reversalModal.invoice?._id) return;
+    try {
+      setReversalLoading(true);
+      await requestInvoiceReversalApi(reversalModal.invoice._id, reason);
+      toast.success("Invoice reversal request submitted for approval");
+      setReversalModal({ open: false, invoice: null });
+      fetchInvoices();
+    } catch (err) {
+      console.error("Failed to request invoice reversal:", err);
+      toast.error(err?.response?.data?.message || "Failed to request invoice reversal");
+    } finally {
+      setReversalLoading(false);
+    }
   };
   const handleRefreshAndClear = async () => {
     try {
@@ -499,6 +538,15 @@ const ViewAllInvoices = () => {
             </div>
 
             <div className="flex items-center gap-2">
+              {isAdminOrSuperAdmin && (
+                <button
+                  onClick={() => setApprovalModalOpen(true)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-all text-xs font-bold"
+                >
+                  <CircleCheckBig size={14} />
+                  <span className="hidden sm:inline">Approvals</span>
+                </button>
+              )}
               {/* Advanced search */}
               <button onClick={() => setShowAdvancedSearch(true)}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-slate-500 hover:text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition-all text-xs font-bold">
@@ -679,11 +727,23 @@ const ViewAllInvoices = () => {
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2 mb-1">
                                 <span className="text-xs font-extrabold text-slate-900">{invoice.invoiceNo || "N/A"}</span>
-                                {/* Payment badge */}
-                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${badge.pill}`}>
-                                  <PayIcon size={9} /> {badge.text}
-                                </span>
-                                {invoice.approvalStatus === "Approved" && !invoice.salesJournalId && (
+                                {invoice.isReversed || String(invoice.status || "").toUpperCase() === "REVERSED" ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-rose-100 text-rose-700 border-rose-300">
+                                    <RotateCcw size={9} /> Reversed
+                                  </span>
+                                ) : (
+                                  <>
+                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${badge.pill}`}>
+                                      <PayIcon size={9} /> {badge.text}
+                                    </span>
+                                    {invoice.reversalRequest?.status === "Pending" && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-amber-100 text-amber-800 border-amber-300">
+                                        <Clock size={9} /> Reversal Pending Approval
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                                {invoice.approvalStatus === "Approved" && !invoice.salesJournalId && !invoice.isReversed && (
                                   <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${lifecycleBadge.pill}`}>
                                     {lifecycleBadge.text}
                                   </span>
@@ -989,7 +1049,7 @@ const ViewAllInvoices = () => {
 
                               {/* Action buttons */}
                               <div className="flex flex-wrap gap-2 pt-2">
-                                {checkAuthorization(user, "INVOICE", "EDIT") && !invoice.salesJournalId && (
+                                {checkAuthorization(user, "INVOICE", "EDIT") && !invoice.salesJournalId && !invoice.isReversed && invoice.status !== "REVERSED" && (
                                   <ActionBtn to={`/master-data/manual-invoice?edit=${invoice._id}`} onClick={(e) => handleEditClick(invoice._id, e)} icon={Edit} label="Edit Invoice" color="blue" />
                                 )}
                                 {invoice.approvalStatus === "Approved" && (
@@ -998,7 +1058,7 @@ const ViewAllInvoices = () => {
                                     <ActionBtn onClick={(e) => handleDownloadWord(invoice._id, invoice.invoiceNo, e)} icon={Download} label="Download Word" color="slate" />
                                   </>
                                 )}
-                                {checkAuthorization(user, "INVOICE", "EDIT") && invoice.approvalStatus === "Approved" && !invoice.salesJournalId && (
+                                {checkAuthorization(user, "INVOICE", "EDIT") && invoice.approvalStatus === "Approved" && !invoice.salesJournalId && !invoice.isReversed && invoice.status !== "REVERSED" && (
                                   <ActionBtn onClick={(e) => handleCreateLedgerClick(invoice, e)} icon={BookOpen} label="Post Sales Journal" color="purple" />
                                 )}
                                 {invoice.salesJournalId && (
@@ -1006,8 +1066,30 @@ const ViewAllInvoices = () => {
                                     <CheckCircle size={11} /> Sales Journal Posted
                                   </span>
                                 )}
-                                {checkAuthorization(user, "INVOICE", "EDIT") && invoice.salesJournalId && paymentInfo.pendingAmount > 0 && (
+                                {checkAuthorization(user, "INVOICE", "EDIT") && invoice.salesJournalId && paymentInfo.pendingAmount > 0 && !invoice.isReversed && invoice.status !== "REVERSED" && invoice.reversalRequest?.status !== "Pending" && (
                                   <ActionBtn onClick={(e) => handleRecordPayment(invoice, e)} icon={Banknote} label="Receive Payment" color="green" />
+                                )}
+                                {checkAuthorization(user, "INVOICE", "EDIT") &&
+                                  invoice.approvalStatus === "Approved" &&
+                                  !invoice.isReversed &&
+                                  invoice.status !== "REVERSED" &&
+                                  invoice.reversalRequest?.status !== "Pending" && (
+                                    <ActionBtn
+                                      onClick={(e) => handleRequestReversalClick(invoice, e)}
+                                      icon={RotateCcw}
+                                      label="Reverse Invoice"
+                                      color="red"
+                                    />
+                                )}
+                                {invoice.reversalRequest?.status === "Pending" && (
+                                  <span className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl cursor-default">
+                                    <Clock size={11} /> Reversal Pending Approval
+                                  </span>
+                                )}
+                                {(invoice.isReversed || invoice.status === "REVERSED") && (
+                                  <span className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl cursor-default">
+                                    <RotateCcw size={11} /> Invoice Reversed
+                                  </span>
                                 )}
                                 {paymentInfo.pendingAmount <= 0 && paymentInfo.totalReceived > 0 && (
                                   <span className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl cursor-default">
@@ -1123,6 +1205,25 @@ const ViewAllInvoices = () => {
           onPaymentReversed={fetchInvoices}
         />
       )}
+      <ConfirmActionModal
+        open={reversalModal.open}
+        onClose={() => !reversalLoading && setReversalModal({ open: false, invoice: null })}
+        onConfirm={handleConfirmReversalRequest}
+        loading={reversalLoading}
+        tone="danger"
+        title="Request Invoice Reversal?"
+        message="This reversal request will go for approval. Once approved, the sales journal will be reversed and the linked PO will unlock for editing."
+        details={[
+          { label: "Invoice No", value: reversalModal.invoice?.invoiceNo || "—" },
+          { label: "Client", value: reversalModal.invoice?.billTo?.name || "—" },
+          { label: "Linked PO", value: reversalModal.invoice?.linkedPO?.poNumber || reversalModal.invoice?.poNumber || "Unlinked" },
+          { label: "Invoice Amount", value: `${reversalModal.invoice?.currency || "INR"} ${Number(reversalModal.invoice?.invoiceAmount || 0).toFixed(2)}` },
+        ]}
+        confirmLabel="Submit Reversal Request"
+        requireReason
+        reasonLabel="Reversal Reason"
+        reasonPlaceholder="e.g., Need to modify linked PO quantities / pricing..."
+      />
       {tdsDetailsModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-5xl rounded-2xl bg-white shadow-2xl overflow-hidden">

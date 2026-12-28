@@ -19,6 +19,7 @@ import {
 } from "../apis/invoice.api";
 
 import InvoiceCreatedModal from "../modals/InvoiceCreatedModal";
+import ConfirmActionModal from "../modals/ConfirmActionModal";
 import { toast } from "react-toastify";
 import { splitMonthlyPeriods } from "../utils/monthlyPeriodUtils";
 
@@ -1115,6 +1116,7 @@ const ManualInvoicePage = () => {
   // Track selected PO type metadata for rendering the correct input section
   const [selectedPOInfo, setSelectedPOInfo] = useState(null); // { poCategory, billingModel, poNumber }
   const [selectedPOData, setSelectedPOData] = useState(null);
+  const [confirmCreateOpen, setConfirmCreateOpen] = useState(false);
   // Milestone-based PO: rows the user fills in
   const [milestoneRows, setMilestoneRows] = useState([]); // [{ _id, title, description, dueDate, percentage, amount, gstRate, hsnSac, status }]
   // Staffing / headcount PO: rows the user fills in
@@ -3331,7 +3333,11 @@ const ManualInvoicePage = () => {
       }
     }
 
-    // Save directly instead of showing popup
+    // Ask for confirmation when creating a new invoice; submit updates directly
+    if (!((isEditMode || isEditPendingMode) && editableInvoiceId)) {
+      setConfirmCreateOpen(true);
+      return;
+    }
     handleStatusSelect("POSTED");
   };
 
@@ -5222,6 +5228,26 @@ const ManualInvoicePage = () => {
           }}
           invoice={createdInvoice}
           isEdit={isEditMode}
+        />
+
+        <ConfirmActionModal
+          open={confirmCreateOpen}
+          onClose={() => !loading && setConfirmCreateOpen(false)}
+          onConfirm={() => {
+            setConfirmCreateOpen(false);
+            handleStatusSelect("POSTED");
+          }}
+          loading={loading}
+          tone="primary"
+          title="Create Invoice?"
+          message="Are you sure you want to create this invoice and submit it for approval?"
+          details={[
+            { label: "Client", value: invoice.billTo?.name || "—" },
+            { label: "Linked PO", value: invoice.linkedPORef || invoice.poreferencevalue || "Unlinked" },
+            { label: "Invoice Date", value: invoice.invoiceDate || "—" },
+            { label: "Total Amount", value: `${invoice.currency || "INR"} ${Number(invoice.amountDue || 0).toFixed(2)}` },
+          ]}
+          confirmLabel="Yes, Create Invoice"
         />
       </div>
     </div>

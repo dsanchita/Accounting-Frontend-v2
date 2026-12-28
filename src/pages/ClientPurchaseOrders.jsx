@@ -17,6 +17,7 @@ import PurchaseOrderDetailModal from "../modals/PurchaseOrderDetailModal";
 import {
   ArrowLeft,
   Edit,
+  Lock,
   Search,
   Trash2,
   Download,
@@ -48,6 +49,7 @@ import {
   getPoPendingPayment,
   getPoReceivedAmount,
   getPoRemainingToInvoice,
+  hasActivePoInvoices,
   isPoClosed,
   isPoOpen,
 } from "../utils/poStatusUtil";
@@ -987,13 +989,23 @@ const ClientPurchaseOrders = () => {
                         ) : (
                           <>
                             {canEditPO && (
-                              <Link
-                                to={`/purchase-order?edit=${po._id}`}
-                                className="px-2.5 py-1 bg-blue-50 text-blue-600 rounded-md hover:bg-blue-100 flex items-center text-xs"
-                              >
-                                <Edit className="h-3 w-3 mr-1.5" />
-                                Edit
-                              </Link>
+                              hasActivePoInvoices(po) ? (
+                                <span
+                                  title="This PO cannot be edited because an active invoice exists. Reverse the invoice and get the reversal approved to unlock editing."
+                                  className="px-2.5 py-1 bg-slate-100 text-slate-500 border border-slate-200 rounded-md inline-flex items-center text-xs cursor-not-allowed"
+                                >
+                                  <Lock className="h-3 w-3 mr-1.5" />
+                                  Edit Locked (Invoice Exists)
+                                </span>
+                              ) : (
+                                <Link
+                                  to={`/purchase-order?edit=${po._id}`}
+                                  className="px-2.5 py-1 bg-blue-50 text-blue-600 rounded-md hover:bg-blue-100 flex items-center text-xs"
+                                >
+                                  <Edit className="h-3 w-3 mr-1.5" />
+                                  Edit
+                                </Link>
+                              )
                             )}
                             {po.approvalStatus === "Approved" && (
                               <>

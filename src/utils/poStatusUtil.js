@@ -64,3 +64,21 @@ export const buildPoInvoicesUrl = (po = {}) => {
 
 export const buildSingleInvoiceUrl = (invoiceId) =>
   `/invoice-data/viewall-invoices?invoiceId=${invoiceId}`;
+
+/**
+ * Returns true if the PO has at least one non-reversed, non-cancelled active invoice.
+ * When true, editing the PO is locked until active invoice(s) are reversed & approved.
+ */
+export const hasActivePoInvoices = (po = {}) => {
+  if (typeof po?.isEditLocked === "boolean") return po.isEditLocked;
+  if (typeof po?.hasActiveInvoices === "boolean") return po.hasActiveInvoices;
+  const linked = Array.isArray(po?.linkedInvoices) ? po.linkedInvoices : [];
+  if (linked.length > 0) {
+    return linked.some((inv) => {
+      if (!inv || inv.isDeleted || inv.isReversed) return false;
+      if (String(inv.approvalStatus || "").toLowerCase() === "rejected") return false;
+      return !["REVERSED", "CANCELLED", "CANCELED", "VOID"].includes(String(inv.status || "").toUpperCase());
+    });
+  }
+  return Number(po?.invoiceCount || 0) > 0 || Number(po?.totalInvoicedAmount || 0) > 0.01;
+};

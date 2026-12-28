@@ -10,6 +10,8 @@ import {
 } from "../apis/purchaseOrderApi";
 import { getCompanyByIdApi } from "../apis/userApi";
 import { getAllCountryTaxApi } from "../apis/countryTaxApi";
+import ConfirmActionModal from "../modals/ConfirmActionModal";
+import { hasActivePoInvoices } from "../utils/poStatusUtil";
 import {
   X,
   ChevronDown,
@@ -202,6 +204,8 @@ export default function PurchaseOrderPage() {
 
   const [step, setStep] = useState(1);
   const [isEditing, setIsEditing] = useState(false);
+  const [editLockedReason, setEditLockedReason] = useState("");
+  const [confirmCreateOpen, setConfirmCreateOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(false);
@@ -650,6 +654,14 @@ export default function PurchaseOrderPage() {
         .then((res) => {
           const d = res.data?.data || res.data;
           const fmt = (date) => (date ? new Date(date).toISOString().split("T")[0] : "");
+
+          if (hasActivePoInvoices(d)) {
+            const msg = `Purchase Order ${d.poNumber || ""} cannot be edited while active invoice(s) exist. Reverse the invoice(s) and approve the reversal first.`;
+            setEditLockedReason(msg);
+            setError(msg);
+          } else {
+            setEditLockedReason("");
+          }
 
           // Load items from saved PO
           const loadedItems = d.items?.map((item) => ({ ...item, total: item.totalAmount })) || [];
@@ -1232,9 +1244,9 @@ export default function PurchaseOrderPage() {
     setStep(step + 1);
   };
 
-  const handleSubmit = async () => {
-    if (!canProceed()) {
-      setError("Please complete all required fields.");
+  const executePurchaseOrderSave = async () => {
+    if (isEditing && editLockedReason) {
+      setError(editLockedReason);
       return;
     }
     setLoading(true);
@@ -1261,15 +1273,34 @@ export default function PurchaseOrderPage() {
       } else {
         result = await createPurchaseOrderApi(poData);
       }
+      setConfirmCreateOpen(false);
       setSuccess(true);
       setCreatedPOId(result?.data?._id || result?._id);
       setTimeout(() => navigate("/purchaseorder-data"), 1500);
     } catch (err) {
-      setError(err.message || "Failed to save purchase order");
+      setConfirmCreateOpen(false);
+      setError(err?.response?.data?.message || err.message || "Failed to save purchase order");
       console.error(err);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSubmit = async () => {
+    if (isEditing && editLockedReason) {
+      setError(editLockedReason);
+      return;
+    }
+    if (!canProceed()) {
+      setError("Please complete all required fields.");
+      return;
+    }
+    if (!isEditing) {
+      setError(null);
+      setConfirmCreateOpen(true);
+      return;
+    }
+    await executePurchaseOrderSave();
   };
 
   if (success) {
@@ -2354,11 +2385,33 @@ export default function PurchaseOrderPage() {
                 Continue <ChevronRight size={13} />
               </button>
             ) : (
-              <button onClick={handleSubmit} disabled={loading} className="px-4 py-2 text-xs font-semibold rounded-md bg-slate-800 text-white hover:bg-slate-700 transition flex items-center gap-1.5 disabled:opacity-60">{loading ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}{isEditing ? "Update PO" : "Create PO"}</button>
+              <button
+                onClick={handleSubmit}
+                disabled={loading || (isEditing && Boolean(editLockedReason))}
+                className="px-4 py-2 text-xs font-semibold rounded-md bg-slate-800 text-white hover:bg-slate-700 transition flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {loading ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                {isEditing ? "Update PO" : "Create PO"}
+              </button>
             )}
           </div>
         </div>
       </div>
+      <ConfirmActionModal
+        open={confirmCreateOpen}
+        onClose={() => !loading && setConfirmCreateOpen(false)}
+        onConfirm={executePurchaseOrderSave}
+        loading={loading}
+        tone="primary"
+        title="Create Purchase Order?"
+        message="Are you sure you want to create this Purchase Order? Once created, it will be sent for approval."
+        details={[
+          { label: mode === "client" ? "Client" : "Vendor", value: (mode === "client" ? form.client?.name : form.vendor?.name) || "—" },
+          { label: "PO Date", value: form.poDate || "—" },
+          { label: "Total Amount", value: `${form.currency || "INR"} ${Number(form.totalAmount || 0).toFixed(2)}` },
+        ]}
+        confirmLabel="Yes, Create PO"
+      />
     </div>
   );
 }

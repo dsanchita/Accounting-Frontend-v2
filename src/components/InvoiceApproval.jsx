@@ -271,6 +271,12 @@ const getActionBadge = (actionType) => {
           Delete Request
         </span>
       );
+    case 'reverse':
+      return (
+        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full border border-rose-200 text-rose-700 bg-rose-50 uppercase tracking-wider">
+          Reversal Request
+        </span>
+      );
     default:
       return (
         <span className="px-2 py-0.5 text-[10px] font-bold rounded-full border border-slate-200 text-slate-700 bg-slate-50 uppercase tracking-wider">
@@ -369,6 +375,12 @@ const formatTimeAgo = (date) => {
                           {item.pendingCreatedAt ? formatTimeAgo(item.pendingCreatedAt) : 'Recently'}
                         </div>
                       </div>
+                      {item.actionType === "reverse" && invoice.reversalRequest?.reason && (
+                        <p className="mt-1.5 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1 inline-block">
+                          Reversal Reason: {invoice.reversalRequest.reason}
+                          {invoice.linkedPO ? " · Approving unlocks linked PO editing" : ""}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-4 shrink-0">
@@ -553,14 +565,14 @@ const formatTimeAgo = (date) => {
                       className="px-5 py-2 text-[11px] font-bold text-red-600 bg-red-50 border border-red-100 rounded-full hover:bg-red-100 transition-all flex items-center gap-2"
                     >
                       <X size={14} />
-                      Reject Request
+                      {item.actionType === "reverse" ? "Reject Reversal" : "Reject Request"}
                     </button>
                     <button
                       onClick={() => handleSubmit(item.id, item.versionNo, "Approved")}
                       className="px-5 py-2 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-full hover:bg-emerald-100 transition-all flex items-center gap-2 shadow-sm"
                     >
                       <CheckCircle2 size={14} />
-                      Approve Request
+                      {item.actionType === "reverse" ? "Approve Reversal" : "Approve Request"}
                     </button>
                   </div>
 

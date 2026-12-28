@@ -174,6 +174,11 @@ export const updateInvoiceApprovalApi = (id, versionNo, approvalStatus, approval
     { versionNo, approvalStatus, approvalComments, rejectionReason: approvalComments }
   );
 
+export const requestInvoiceReversalApi = async (id, reason) => {
+  const { data } = await API.post(`${INVOICE_BASE}/${id}/request-reversal`, { reason });
+  return data;
+};
+
 export const validateInvoiceAccountsApi = async (companyId) => {
   const { data } = await API.get(`${INVOICE_ACCOUNTING_BASE}/validate-accounts/${companyId}`);
   return data;
