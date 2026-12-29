@@ -24,6 +24,7 @@ import {
   getInvoiceByIdApi,
   getInvoicesApi,
   getInvoiceTdsReportApi,
+  pendingApprovalInvoiceApi,
 } from "../apis/invoice.api";
 import {
   Plus,
@@ -228,8 +229,9 @@ const InvoiceData = () => {
   const syncPendingApprovals = useCallback(async () => {
     if (!user?.company?._id || !isAdminOrSuperAdmin) return;
     try {
-      const res = await getInvoicesApi(user.company._id, { approvalStatus: "Pending", limit: 1 });
-      setPendingApprovalsCount(res.meta?.total ?? res.data?.length ?? 0);
+      const res = await pendingApprovalInvoiceApi(user.company._id);
+      const pendingList = res.data?.data || res.data || [];
+      setPendingApprovalsCount(Array.isArray(pendingList) ? pendingList.length : 0);
     } catch (err) {
       console.error("Error fetching pending approvals:", err);
     }
